@@ -1,6 +1,6 @@
 # Vibe Review
 
-A self-hosted place where designers push vibe-coded prototypes (from Claude, Kiro, Figma Make or anything that outputs HTML), keep every version with notes on what changed and why, and share a company-only link with business leads for InVision-style review.
+A self-hosted place where designers push vibe-coded prototypes (from Claude, Kiro, Figma Make or anything that outputs HTML), keep every version with notes on what changed and why, and share a company-only link with business leads for review.
 
 IT installs it once. After that, designers push without asking anyone for repo access, and prototypes never leave your cloud.
 
