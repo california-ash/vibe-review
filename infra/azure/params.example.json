@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "image": { "value": "ghcr.io/your-org/vibe-review:0.1.0" },
+    "appUrl": { "value": "https://review.contoso.com" },
+    "previewUrl": { "value": "https://review-preview.contoso.com" },
+    "entraTenantId": { "value": "00000000-0000-0000-0000-000000000000" },
+    "entraClientId": { "value": "00000000-0000-0000-0000-000000000000" },
+    "entraClientSecret": { "value": "set-me" },
+    "designerGroupIds": { "value": "00000000-0000-0000-0000-000000000000" },
+    "postgresAdminPassword": { "value": "set-me" },
+    "sessionSecret": { "value": "set-me-64-random-characters" },
+    "previewSigningSecret": { "value": "set-me-another-64-random-characters" }
+  }
+}

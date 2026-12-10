@@ -1,0 +1,302 @@
+// Vibe Review front end. Plain ES module, no build step.
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STATUS = { draft: "Draft", review: "In review", changes: "Changes requested", approved: "Approved" };
+const fmt = (t) => (t ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+const screenName = (p) => String(p || "").replace(/\.html?$/i, "");
+const toast = (m) => { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 2400); };
+const status = (m) => { const s = $("status"); s.hidden = !m; s.textContent = m || ""; };
+
+async function api(path, opts = {}) {
+  const headers = { "x-requested-with": "vibe-review", ...(opts.json !== undefined ? { "content-type": "application/json" } : {}) };
+  const r = await fetch("/api" + path, { method: opts.method || "GET", headers, body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body, credentials: "same-origin" });
+  if (r.status === 401) { location.href = "/auth/login?next=" + encodeURIComponent(location.pathname); throw new Error("signin"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Something went wrong.");
+  return j;
+}
+
+let me = null, projects = [], project = null, version = null, comments = [];
+const cur = { size: "desk", page: null, grid: false, cmp: "", cmpVersion: null };
+let cmode = false, pending = null, replyTo = null, showRes = false, focusId = null;
+let frames = []; // [{el, v, i, page}]
+const isDesigner = () => me && me.role !== "reviewer";
+let previewOrigin = "";
+
+// ---------- routing ----------
+function route() {
+  const p = location.pathname.split("/").filter(Boolean);
+  if (p[0] === "settings") return { settings: true };
+  if (p[0] === "v" && p[1]) return { v: p[1], c: p[2] === "c" ? p[3] : null };
+  if (p[0] === "p" && p[1]) return { p: p[1] };
+  return {};
+}
+function go(path) { if (location.pathname !== path) history.pushState(null, "", path); load(); }
+window.addEventListener("popstate", load);
+
+async function load() {
+  const r = route();
+  $("appMain").hidden = !!r.settings; $("settings").hidden = !r.settings;
+  if (r.settings) return loadSettings();
+  try {
+    projects = await api("/projects");
+    if (r.v) {
+      version = await api("/versions/" + r.v);
+      if (!project || project.id !== version.project_id) project = await api("/projects/" + version.project_id);
+      if (r.c) focusId = r.c;
+    } else {
+      const ref = r.p || projects[0]?.slug;
+      project = ref ? await api("/projects/" + ref) : null;
+      const latest = project?.versions?.[project.versions.length - 1];
+      version = latest ? await api("/versions/" + latest.id) : null;
+    }
+    if (version) { previewOrigin = new URL(version.preview_base).origin; comments = await api(`/versions/${version.id}/comments`); }
+    else comments = [];
+    status("");
+  } catch (e) { if (e.message !== "signin") status(e.message); }
+  cur.cmp = ""; cur.cmpVersion = null; pending = null; replyTo = null;
+  render(true);
+}
+
+// ---------- render ----------
+function render(rebuildStage) {
+  $("projList").innerHTML = projects.map((p) => `<a class="proj${project && p.id === project.id ? " on" : ""}" href="/p/${esc(p.slug)}" data-nav style="color:inherit;text-decoration:none"><b>${esc(p.name)}</b><span>${p.latest_number ? `v${p.latest_number} · ${esc(STATUS[p.latest_status])}` : "No versions yet"}</span></a>`).join("") || `<p class="meta" style="margin:4px">${isDesigner() ? "No projects yet." : "Nothing has been shared yet."}</p>`;
+  $("projSel").innerHTML = projects.map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+  $("newProj").hidden = !isDesigner();
+  $("pName").textContent = project ? project.name : isDesigner() ? "Create your first project" : "Nothing shared with you yet";
+  $("pDesc").textContent = project ? project.description : isDesigner() ? "Then upload a prototype, or push one from your computer with the vibe command." : "";
+  $("newVer").hidden = !(project && isDesigner());
+  const vs = project?.versions || [];
+  $("strip").innerHTML = vs.slice().reverse().map((x) => `<a class="ver${version && x.id === version.id ? " on" : ""}" href="/v/${esc(x.id)}" data-nav style="color:inherit;text-decoration:none"><b>v${x.number}</b> <span class="pill ${esc(x.status)}">${esc(STATUS[x.status])}</span><small>${esc(fmt(x.created_at))} · ${x.open_count ? `<b>${x.open_count} open</b>` : `${x.comment_count} feedback`}</small></a>`).join("");
+  $("cmpSel").innerHTML = `<option value="">No comparison</option>` + vs.filter((x) => !version || x.id !== version.id).map((x) => `<option value="${esc(x.id)}"${x.id === cur.cmp ? " selected" : ""}>v${x.number}</option>`).join("");
+  const screens = version?.screens || [];
+  $("pageSel").hidden = $("pageLbl").hidden = screens.length < 2;
+  if (!screens.includes(cur.page)) cur.page = version?.entry || null;
+  $("pageSel").innerHTML = screens.map((s) => `<option value="${esc(s)}"${s === cur.page ? " selected" : ""}>${esc(screenName(s))}</option>`).join("");
+  $("openNew").href = version ? version.preview_base + encodePath(cur.page || "") : "#";
+  $("gridBtn").classList.toggle("on", cur.grid); $("gridBtn").setAttribute("aria-pressed", cur.grid);
+  if (rebuildStage) renderStage();
+  renderSide();
+}
+const encodePath = (p) => p.split("/").map(encodeURIComponent).join("/");
+
+function renderStage() {
+  const st = $("stage");
+  frames = [];
+  if (!version) {
+    st.innerHTML = `<div class="empty"><div><h2>${isDesigner() && project ? "Upload version 1" : "Nothing to preview"}</h2><p>${isDesigner() && project ? "Upload the HTML and CSS, or the exported folder, or push it with the vibe command." : ""}</p></div></div>`;
+    return;
+  }
+  if (cur.grid) {
+    const { tops } = threads();
+    st.innerHTML = `<div class="thumbs">` + version.screens.map((s) => { const n = tops.filter((c) => c.pin_number && c.screen === s && !c.resolved_at).length;
+      return `<button class="thumb" data-scr="${esc(s)}"><div class="win"><iframe tabindex="-1" sandbox="" loading="lazy" title=""></iframe></div><b>${esc(screenName(s))}</b><span class="meta">${n ? `${n} open pin${n > 1 ? "s" : ""}` : "No open pins"}</span></button>`; }).join("") + `</div>`;
+    st.querySelectorAll(".thumb").forEach((t) => { const fr = t.querySelector("iframe"); fr.src = version.preview_base + encodePath(t.dataset.scr);
+      const fit = () => { fr.style.transform = `scale(${t.querySelector(".win").clientWidth / 1280})`; }; fit(); new ResizeObserver(fit).observe(t); });
+    return;
+  }
+  const list = [version, ...(cur.cmpVersion ? [cur.cmpVersion] : [])];
+  st.innerHTML = list.map((x, i) => `<div class="dev ${cur.size}"><div class="cap">v${x.number}${list.length > 1 ? (i ? " (comparing)" : " (selected)") : ""}</div><div class="frame"><iframe title="Prototype v${x.number}" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div></div>`).join("");
+  const els = st.querySelectorAll("iframe");
+  frames = list.map((x, i) => ({ el: els[i], v: x, i, page: null }));
+  frames.forEach((f) => { f.el.src = f.v.preview_base + encodePath(f.i === 0 ? cur.page || f.v.entry : f.v.entry); });
+}
+
+function threads() {
+  const tops = comments.filter((c) => !c.parent_id);
+  return { tops, replies: (id) => comments.filter((c) => c.parent_id === id) };
+}
+
+function renderSide() {
+  const v = version;
+  $("vTitle").textContent = v ? `Version ${v.number}` : "Version notes";
+  $("vPill").innerHTML = v ? `<span class="pill ${esc(v.status)}">${esc(STATUS[v.status])}</span>` : "";
+  const link = (u, t) => (/^https:\/\//.test(u || "") ? ` · <a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>` : "");
+  $("vMeta").innerHTML = v ? esc(`Uploaded by ${v.author_name || "Someone"}, ${fmt(v.created_at)}`) + ` · made with <b>${esc(v.source)}</b>` + (v.screens.length > 1 ? ` · ${v.screens.length} screens` : "") + link(v.figma_url, "Figma file") + link(v.ticket_url, "Ticket") : "";
+  $("vNotes").innerHTML = v ? `<dt>What changed</dt><dd>${esc(v.what)}</dd>${v.why ? `<dt>Why</dt><dd>${esc(v.why)}</dd>` : ""}` : "";
+  const st = v?.steering || [];
+  $("vSteerBox").innerHTML = st.length ? `<dt class="meta" style="font-weight:600;margin-top:10px">Built with ${st.length} steering file${st.length > 1 ? "s" : ""}</dt>` + st.map((f) => `<details><summary>${esc(f.path)}</summary><pre>${esc(f.content)}</pre></details>`).join("") : v ? `<p class="meta" style="margin:10px 0 0">No steering files recorded for this version.</p>` : "";
+  $("vStatusWrap").hidden = !(v && isDesigner());
+  if (v) $("vStatus").value = v.status;
+  $("shareUrl").value = v ? `${location.origin}/v/${v.id}` : "";
+  $("copyBtn").disabled = !v;
+
+  const { tops, replies } = threads();
+  const ap = tops.filter((c) => c.kind === "approve").length, ch = tops.filter((c) => c.kind === "changes" && !c.resolved_at).length;
+  $("tally").innerHTML = (ap ? `<span class="pill approved">${ap} approved</span>` : "") + (ch ? `<span class="pill changes">${ch} change request${ch > 1 ? "s" : ""}</span>` : "");
+  const open = tops.filter((c) => !c.resolved_at && c.kind !== "approve"), resd = tops.filter((c) => c.resolved_at);
+  $("openCount").textContent = v ? `${open.length} open` : "";
+  $("resTog").hidden = !resd.length; $("resTog").textContent = showRes ? `Hide ${resd.length} resolved` : `Show ${resd.length} resolved`;
+  const label = { approve: "approved", changes: "requested changes", comment: "commented" };
+  const del = (c) => (c.author === me?.id || isDesigner() ? `<button class="lnk" type="button" data-del="${esc(c.id)}">Delete</button>` : "");
+  $("fb").innerHTML = tops.filter((c) => showRes || !c.resolved_at).map((c) => {
+    const n = c.pin_number;
+    return `<div class="c ${esc(c.kind)}${c.resolved_at ? " res" : ""}${n ? " pinned" : ""}${c.id === focusId ? " focus" : ""}" data-cid="${esc(c.id)}"${n ? ` data-pin="${esc(c.id)}"` : ""}>` +
+      `<div class="h"><span>${n ? `<span class="badge">${n}</span>` : ""}<b>${esc(c.author_name || "Someone")}</b> ${label[c.kind]}${n ? ` on ${esc(screenName(c.screen))}` : ""}</span><span>${esc(fmt(c.created_at))}</span></div>` +
+      (c.body ? `<p>${esc(c.body)}</p>` : "") +
+      (/^https:\/\//.test(c.external_url || "") ? `<p class="ext"><a href="${esc(c.external_url)}" target="_blank" rel="noopener">Ticket created</a></p>` : "") +
+      replies(c.id).map((r) => `<div class="reply"><div class="h"><span><b>${esc(r.author_name || "Someone")}</b></span><span>${esc(fmt(r.created_at))} ${del(r)}</span></div><p>${esc(r.body)}</p></div>`).join("") +
+      `<div class="acts2"><button class="lnk" type="button" data-rep="${esc(c.id)}">Reply</button>${c.kind !== "approve" ? `<button class="lnk" type="button" data-res="${esc(c.id)}">${c.resolved_at ? "Reopen" : "Resolve"}</button>` : ""}${del(c)}</div></div>`;
+  }).join("") || `<p class="meta">${v ? "No feedback yet. Turn on comment mode and click the prototype to pin a comment." : ""}</p>`;
+  $("cForm").hidden = !v;
+  renderCtx();
+  syncPins();
+}
+
+function renderCtx() {
+  const x = $("cCtx");
+  if (pending) { x.hidden = false; x.innerHTML = `<span class="badge">+</span> New pin on <b>${esc(screenName(pending.screen))}</b> <button class="lnk" type="button" data-cx>Cancel</button>`; $("cLbl").textContent = "Comment on this spot"; }
+  else if (replyTo) { const c = comments.find((z) => z.id === replyTo); x.hidden = false; x.innerHTML = `Replying to <b>${esc(c?.author_name || "Someone")}</b> <button class="lnk" type="button" data-cx>Cancel</button>`; $("cLbl").textContent = "Your reply"; }
+  else { x.hidden = true; x.innerHTML = ""; $("cLbl").textContent = "Add feedback on this version"; }
+}
+
+function syncPins() {
+  for (const f of frames) {
+    if (!f.el.contentWindow || !f.page) continue;
+    const pins = f.i === 0 ? comments.filter((c) => !c.parent_id && c.pin_number && c.screen === f.page && (showRes || !c.resolved_at)).map((c) => ({ id: c.id, n: c.pin_number, x: c.x, y: c.y, r: !!c.resolved_at })) : [];
+    if (f.i === 0 && pending && pending.screen === f.page) pins.push({ n: "+", x: pending.x, y: pending.y });
+    f.el.contentWindow.postMessage({ vrMode: cmode && f.i === 0 ? "comment" : "browse", vrPins: pins, focus: f.i === 0 ? focusId : null }, "*");
+  }
+}
+
+function showScreen(screen, focus) {
+  const f = frames[0]; if (!f) return;
+  focusId = focus || null;
+  if (f.page === screen) { renderSide(); return; }
+  cur.page = screen; $("pageSel").value = screen; f.page = null;
+  f.el.src = version.preview_base + encodePath(screen);
+  $("openNew").href = version.preview_base + encodePath(screen);
+  renderSide();
+}
+function setCmode(on) {
+  cmode = on && !!version;
+  $("cmBtn").classList.toggle("on", cmode); $("cmBtn").setAttribute("aria-pressed", cmode); $("cmHint").hidden = !cmode;
+  if (cmode && cur.grid) { cur.grid = false; render(true); }
+  if (!cmode) pending = null;
+  renderCtx(); syncPins();
+}
+
+// ---------- messages from prototype frames ----------
+window.addEventListener("message", (e) => {
+  const f = frames.find((x) => x.el.contentWindow === e.source); if (!f) return; // frames are sandboxed (origin "null"), so match by window
+  const d = e.data || {};
+  if (typeof d.vrReady === "string") {
+    f.page = d.vrReady;
+    if (f.i === 0 && f.page !== cur.page && version.screens.includes(f.page)) { cur.page = f.page; $("pageSel").value = f.page; $("openNew").href = version.preview_base + encodePath(f.page); }
+    syncPins(); return;
+  }
+  if (d.vrPin && f.i === 0 && cmode) {
+    const x = Number(d.vrPin.x), y = Number(d.vrPin.y);
+    if (!isFinite(x) || !isFinite(y)) return;
+    pending = { x: Math.min(100, Math.max(0, x)), y: Math.max(0, y), screen: f.page };
+    replyTo = null; renderCtx(); syncPins(); $("cText").focus(); return;
+  }
+  if (typeof d.vrOpen === "string") {
+    focusId = d.vrOpen; if (comments.find((c) => c.id === d.vrOpen)?.resolved_at) showRes = true;
+    renderSide(); document.querySelector(`[data-cid="${CSS.escape(d.vrOpen)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+});
+
+// ---------- events ----------
+document.addEventListener("click", async (e) => {
+  const a = e.target.closest("a[data-nav]");
+  if (a && !e.metaKey && !e.ctrlKey && e.button === 0) { e.preventDefault(); go(a.getAttribute("href")); return; }
+  const d = e.target.closest("[data-del]");
+  if (d) { try { await api("/comments/" + d.dataset.del, { method: "DELETE" }); await refreshComments(); } catch (err) { toast(err.message); } return; }
+  const rp = e.target.closest("[data-rep]");
+  if (rp) { replyTo = rp.dataset.rep; pending = null; renderCtx(); syncPins(); $("cText").focus(); return; }
+  const rs = e.target.closest("[data-res]");
+  if (rs) { const c = comments.find((z) => z.id === rs.dataset.res); if (!c) return;
+    try { await api("/comments/" + c.id, { method: "PATCH", json: { resolved: !c.resolved_at } }); toast(c.resolved_at ? "Reopened" : "Resolved"); await refreshComments(); } catch (err) { toast(err.message); } return; }
+  if (e.target.closest("[data-cx]")) { pending = null; replyTo = null; renderCtx(); syncPins(); return; }
+  const sc = e.target.closest("[data-scr]");
+  if (sc) { cur.grid = false; cur.page = sc.dataset.scr; render(true); return; }
+  const pn = e.target.closest("[data-pin]");
+  if (pn && !e.target.closest("button")) { const c = comments.find((z) => z.id === pn.dataset.pin); if (c) { if (cur.grid) { cur.grid = false; cur.page = c.screen; render(true); } showScreen(c.screen, c.id); } }
+});
+$("projSel").onchange = (e) => go("/p/" + e.target.value);
+$("pageSel").onchange = (e) => { if (cur.grid) { cur.grid = false; cur.page = e.target.value; render(true); } else showScreen(e.target.value); };
+$("cmpSel").onchange = async (e) => { cur.cmp = e.target.value; cur.cmpVersion = cur.cmp ? await api("/versions/" + cur.cmp).catch(() => null) : null; render(true); };
+$("sizes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; cur.size = b.dataset.s; for (const x of $("sizes").children) x.classList.toggle("on", x === b); for (const d of document.querySelectorAll(".dev")) d.className = "dev " + cur.size; };
+$("cmBtn").onclick = () => setCmode(!cmode);
+$("gridBtn").onclick = () => { cur.grid = !cur.grid; if (cur.grid) setCmode(false); render(true); };
+$("resTog").onclick = () => { showRes = !showRes; renderSide(); };
+$("copyBtn").onclick = async () => { try { await navigator.clipboard.writeText($("shareUrl").value); toast("Link copied"); } catch { $("shareUrl").select(); toast("Select and copy the link"); } };
+$("logoutBtn").onclick = async () => { await fetch("/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {}); location.href = "/auth/login"; };
+$("vStatus").onchange = async (e) => { try { await api("/versions/" + version.id, { method: "PATCH", json: { status: e.target.value } }); version.status = e.target.value; const pv = project.versions.find((x) => x.id === version.id); if (pv) pv.status = e.target.value; render(false); toast("Status updated"); } catch (err) { toast(err.message); } };
+document.addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() === "c" && !e.metaKey && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "") && !document.querySelector("dialog[open]") && !$("appMain").hidden) setCmode(!cmode);
+  if (e.key === "Escape" && (pending || cmode)) setCmode(false);
+});
+
+$("cForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const kind = e.submitter?.dataset.k || "comment", body = $("cText").value.trim();
+  if (kind !== "approve" && !body) { $("cText").focus(); return; }
+  const payload = { body, kind };
+  if (replyTo) { payload.parent_id = replyTo; payload.kind = "comment"; }
+  else if (pending) Object.assign(payload, { screen: pending.screen, x: pending.x, y: pending.y });
+  try {
+    const c = await api(`/versions/${version.id}/comments`, { method: "POST", json: payload });
+    $("cText").value = ""; if (c.pin_number) focusId = c.id; pending = null; replyTo = null;
+    toast(payload.parent_id ? "Reply added" : kind === "approve" ? "Approved" : kind === "changes" ? "Change request sent" : c.pin_number ? "Pin added" : "Comment added");
+    await refreshComments();
+  } catch (err) { toast(err.message); }
+};
+async function refreshComments() {
+  if (!version) return;
+  comments = await api(`/versions/${version.id}/comments`);
+  renderSide();
+}
+setInterval(() => { if (document.visibilityState === "visible" && version && !$("appMain").hidden) refreshComments().catch(() => {}); }, 15000);
+
+// ---------- create project / version ----------
+$("newProj").onclick = () => { $("fProj").reset(); $("dProj").showModal(); };
+$("dProj").addEventListener("close", async () => {
+  if ($("dProj").returnValue !== "ok") return;
+  try {
+    const p = await api("/projects", { method: "POST", json: { name: $("pnName").value, description: $("pnDesc").value, linear_team_id: $("pnLinear").value || undefined, monday_board_id: $("pnMonday").value || undefined } });
+    go("/p/" + p.slug); $("newVer").click();
+  } catch (err) { toast(err.message); }
+});
+let picked = [];
+const showFiles = () => { const h = picked.filter((f) => /\.html?$/i.test(f.name)).length; $("fileList").textContent = picked.length ? `${picked.length} file${picked.length > 1 ? "s" : ""}, ${h} HTML page${h === 1 ? "" : "s"}` : "Drop files or a folder here, or choose them above."; };
+$("newVer").onclick = () => { picked = []; $("fVer").reset(); $("vErr").textContent = ""; showFiles(); $("dvTitle").textContent = `Upload version ${(project.versions.at(-1)?.number || 0) + 1}`; $("dVer").showModal(); };
+$("vFiles").onchange = (e) => { picked = [...e.target.files]; showFiles(); };
+$("vDir").onchange = (e) => { picked = [...e.target.files].filter((f) => !/(^|\/)(node_modules|\.git)\//.test(f.webkitRelativePath || "")); showFiles(); };
+const dz = $("drop");
+dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("hot"); };
+dz.ondragleave = () => dz.classList.remove("hot");
+dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("hot"); picked = [...e.dataTransfer.files]; showFiles(); };
+$("fVer").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  if (!picked.length) { $("vErr").textContent = "Choose your HTML file or folder first."; return; }
+  if (!$("vnWhat").value.trim()) { $("vErr").textContent = "Add a note on what changed."; return; }
+  const fd = new FormData();
+  for (const f of picked) fd.append("files", f, f.webkitRelativePath || f.name);
+  for (const [k, id] of [["what", "vnWhat"], ["why", "vnWhy"], ["status", "vnStatus"], ["source", "vnSrc"], ["figma_url", "vnFig"], ["ticket_url", "vnTicket"]]) fd.append(k, $(id).value);
+  $("vSave").disabled = true; $("vErr").textContent = "Uploading…";
+  try {
+    const v = await api(`/projects/${project.slug}/versions`, { method: "POST", body: fd });
+    $("dVer").close(); toast(`Version ${v.number} saved`); go("/v/" + v.id);
+  } catch (err) { $("vErr").textContent = err.message; } finally { $("vSave").disabled = false; }
+});
+
+// ---------- settings: CLI tokens ----------
+async function loadSettings() {
+  $("cmdSetup").textContent = `curl -o vibe.mjs ${location.origin}/cli/vibe.mjs   # needs Node 20 or later\nnode vibe.mjs login ${location.origin} --token <your token>`;
+  const list = await api("/tokens").catch((e) => { toast(e.message); return []; });
+  $("tokList").innerHTML = list.map((t) => `<div class="c" style="margin-bottom:8px"><div class="h"><b>${esc(t.name)}</b><span>Created ${esc(fmt(t.created_at))} · ${t.last_used_at ? "last used " + esc(fmt(t.last_used_at)) : "never used"} <button class="lnk" data-tokdel="${esc(t.id)}">Revoke</button></span></div></div>`).join("") || `<p class="meta">No tokens yet.</p>`;
+}
+$("tokNew").onclick = async () => { try { const t = await api("/tokens", { method: "POST", json: { name: $("tokName").value || "CLI" } }); $("tokOut").hidden = false; $("tokVal").textContent = t.token; loadSettings(); } catch (err) { toast(err.message); } };
+document.addEventListener("click", async (e) => { const b = e.target.closest("[data-tokdel]"); if (b) { await api("/tokens/" + b.dataset.tokdel, { method: "DELETE" }).catch((err) => toast(err.message)); loadSettings(); } });
+
+// ---------- boot ----------
+(async () => {
+  try { me = await api("/me"); } catch { return; }
+  $("whoName").textContent = `${me.name} · ${me.role === "reviewer" ? "Reviewer" : me.role === "admin" ? "Admin" : "Designer"}`;
+  $("settingsBtn").hidden = !isDesigner();
+  $("settingsBtn").onclick = (e) => { e.preventDefault(); go("/settings"); };
+  load();
+})();

@@ -1,0 +1,142 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import request from "supertest";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { loadConfig } from "../src/config.js";
+import { createDb, migrate, type Db } from "../src/db.js";
+import { LocalStorage } from "../src/storage.js";
+import { createApp } from "../src/app.js";
+import { previewApp } from "../src/preview.js";
+import { createNotifier, type FeedbackEvent } from "../src/notify.js";
+
+const DB_URL = process.env.TEST_DATABASE_URL ?? "postgres://postgres@localhost:5433/vibe_test";
+let db: Db, app: any, preview: any;
+const sent: FeedbackEvent[] = [];
+const H = { "x-requested-with": "vibe-review" };
+
+async function signIn(name: string, role: string) {
+  const agent = request.agent(app);
+  await agent.post("/auth/dev").type("form").send({ name, role, next: "/" }).expect(302);
+  return agent;
+}
+
+beforeAll(async () => {
+  db = createDb(DB_URL);
+  await db.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  await migrate(db);
+  const c = loadConfig({ DEV_AUTH: "true", DATABASE_URL: DB_URL, APP_URL: "http://app.test", PREVIEW_URL: "http://preview.test" } as any);
+  const storage = new LocalStorage(await mkdtemp(path.join(tmpdir(), "vr-")));
+  app = createApp(c, db, storage, { send: async (e) => { sent.push(e); return e.kind === "changes" ? { externalUrl: "https://linear.app/x/issue/ABC-1" } : {}; } });
+  preview = previewApp(c, db, storage);
+});
+afterAll(async () => { await db.end(); });
+
+describe("designer flow", () => {
+  let designer: any, reviewer: any, projectSlug = "", v1: any;
+
+  it("blocks the API until signed in", async () => {
+    await request(app).get("/api/projects").expect(401);
+  });
+
+  it("creates a project and uploads a multi-screen folder", async () => {
+    designer = await signIn("Dana", "designer");
+    const p = await designer.post("/api/projects").set(H).send({ name: "Checkout redesign", description: "One page" }).expect(201);
+    projectSlug = p.body.slug;
+    expect(projectSlug).toBe("checkout-redesign");
+    const res = await designer.post(`/api/projects/${projectSlug}/versions`).set(H)
+      .field("what", "Merged steps").field("why", "Fewer clicks").field("source", "Kiro")
+      .attach("files", Buffer.from('<html><head><link rel="stylesheet" href="css/app.css"></head><body><a href="done.html">Pay</a></body></html>'), { filepath: "proto/index.html" })
+      .attach("files", Buffer.from("<html><body>Done</body></html>"), { filepath: "proto/done.html" })
+      .attach("files", Buffer.from("body{color:red}"), { filepath: "proto/css/app.css" })
+      .attach("files", Buffer.from("# Use DS tokens"), { filepath: "proto/.kiro/steering/ds.md" })
+      .attach("files", Buffer.from("junk"), { filepath: "proto/node_modules/x/index.js" })
+      .expect(201);
+    v1 = res.body;
+    expect(v1.number).toBe(1);
+    expect(v1.entry).toBe("index.html");
+    expect(v1.screens).toEqual(["done.html", "index.html"]);
+    expect(v1.steering).toEqual([".kiro/steering/ds.md"]);
+    expect(v1.skipped).toContain("node_modules/x/index.js");
+    expect(sent.at(-1)?.kind).toBe("version");
+  });
+
+  it("serves the preview from the sandbox origin with the review runtime", async () => {
+    const v = (await designer.get(`/api/versions/${v1.id}`).expect(200)).body;
+    expect(v.steering[0].content).toBe("# Use DS tokens");
+    const base = new URL(v.preview_base).pathname;
+    const html = await request(preview).get(base).expect(200);
+    expect(html.headers["content-security-policy"]).toMatch(/^sandbox allow-scripts/);
+    expect(html.headers["content-security-policy"]).toContain("frame-ancestors http://app.test");
+    expect(html.text).toContain('<script src="/__vr/runtime.js" data-screen="index.html"></script></body>');
+    const css = await request(preview).get(base + "css/app.css").expect(200);
+    expect(css.headers["content-type"]).toMatch(/text\/css/);
+    await request(preview).get(base + "node_modules/x/index.js").expect(404);
+    await request(preview).get(base.replace(/\/[\w-]+\/$/, "/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/")).expect(403);
+    await request(preview).get(base + "..%2F..%2Fetc%2Fpasswd").expect(400);
+    const rt = await request(preview).get("/__vr/runtime.js").expect(200);
+    expect(rt.text).toContain('"http://app.test"');
+  });
+
+  it("rejects cookie writes without the app header (CSRF guard)", async () => {
+    await designer.post("/api/projects").send({ name: "Nope" }).expect(403);
+  });
+
+  it("keeps reviewers out of designer actions and drafts", async () => {
+    reviewer = await signIn("Lee", "reviewer");
+    await reviewer.post("/api/projects").set(H).send({ name: "x" }).expect(403);
+    const draft = await designer.post(`/api/projects/${projectSlug}/versions`).set(H)
+      .field("what", "WIP").field("status", "draft").attach("files", Buffer.from("<p>wip</p>"), { filepath: "index.html" }).expect(201);
+    expect(draft.body.number).toBe(2);
+    await reviewer.get(`/api/versions/${draft.body.id}`).expect(404);
+    const proj = (await reviewer.get(`/api/projects/${projectSlug}`).expect(200)).body;
+    expect(proj.versions.map((x: any) => x.number)).toEqual([1]);
+  });
+
+  it("lets reviewers pin, reply, resolve and request changes", async () => {
+    const pin1 = (await reviewer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "Move this up", screen: "index.html", x: 33.3, y: 410 }).expect(201)).body;
+    const pin2 = (await reviewer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "Add address", kind: "changes", screen: "done.html", x: 50, y: 200 }).expect(201)).body;
+    expect([pin1.pin_number, pin2.pin_number]).toEqual([1, 2]);
+    await reviewer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "x", screen: "nope.html", x: 1, y: 1 }).expect(400);
+    await reviewer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "x", x: 1, y: 1 }).expect(400);
+    const reply = (await designer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "Will do", parent_id: pin1.id }).expect(201)).body;
+    expect(reply.pin_number).toBeNull();
+    await designer.post(`/api/versions/${v1.id}/comments`).set(H).send({ body: "nested", parent_id: reply.id }).expect(400);
+    await reviewer.patch(`/api/comments/${pin1.id}`).set(H).send({ resolved: true }).expect(200);
+    await reviewer.post(`/api/versions/${v1.id}/comments`).set(H).send({ kind: "approve" }).expect(201);
+    await new Promise((r) => setTimeout(r, 50));
+    const list = (await reviewer.get(`/api/versions/${v1.id}/comments`).expect(200)).body;
+    expect(list.find((c: any) => c.id === pin1.id).resolved_at).toBeTruthy();
+    expect(list.find((c: any) => c.id === pin2.id).external_url).toBe("https://linear.app/x/issue/ABC-1");
+    await reviewer.delete(`/api/comments/${reply.id}`).set(H).expect(403);
+    await designer.delete(`/api/comments/${reply.id}`).set(H).expect(200);
+  });
+
+  it("lets designers push from the CLI with a token, without a session", async () => {
+    const t = (await designer.post("/api/tokens").set(H).send({ name: "laptop" }).expect(201)).body;
+    expect(t.token).toMatch(/^vr_/);
+    const res = await request(app).post(`/api/projects/${projectSlug}/versions`).set("authorization", "Bearer " + t.token)
+      .field("what", "From CLI").attach("files", Buffer.from("<html></html>"), { filepath: "dist/index.html" }).expect(201);
+    expect(res.body.number).toBe(3);
+    await request(app).get("/api/me").set("authorization", "Bearer vr_wrong").expect(401);
+  });
+
+  it("explains a missing HTML file", async () => {
+    const r = await designer.post(`/api/projects/${projectSlug}/versions`).set(H).field("what", "x").attach("files", Buffer.from("a{}"), { filepath: "a.css" }).expect(400);
+    expect(r.body.error).toMatch(/No HTML file/);
+  });
+});
+
+describe("integrations", () => {
+  it("creates a Linear issue for change requests and posts to Teams", async () => {
+    const calls: { url: string; body: any }[] = [];
+    const fake = (async (url: any, init: any) => { calls.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ data: { issueCreate: { issue: { url: "https://linear.app/t/issue/X-9" } } } })); }) as typeof fetch;
+    const c = loadConfig({ DEV_AUTH: "true", LINEAR_API_KEY: "k", TEAMS_WEBHOOK_URL: "https://example.webhook.office.com/x" } as any);
+    const n = createNotifier(c, fake);
+    const r = await n.send({ kind: "changes", project: { name: "Checkout", linear_team_id: "team-1" }, versionNumber: 2, author: "Lee", text: "Add address", screen: "done.html", link: "https://app/v/1" });
+    expect(r.externalUrl).toBe("https://linear.app/t/issue/X-9");
+    expect(calls.map((x) => new URL(x.url).host).sort()).toEqual(["api.linear.app", "example.webhook.office.com"]);
+    expect(calls.find((x) => x.url.includes("linear"))!.body.variables.input.teamId).toBe("team-1");
+  });
+});

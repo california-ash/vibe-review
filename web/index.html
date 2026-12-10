@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vibe Review</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" style="color:inherit;text-decoration:none"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="5" width="20" height="16" rx="3" fill="currentColor" opacity=".35"/><rect x="6" y="8" width="20" height="16" rx="3" fill="currentColor"/><path d="M11 14l3 3 6-6" stroke="#4fb3e8" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>Vibe Review</a>
+  <div class="who"><span id="whoName">Loading…</span><a class="btn ghost" id="settingsBtn" href="/settings" hidden>Push from your computer</a><button class="btn ghost" id="logoutBtn">Sign out</button></div>
+</header>
+<div class="app" id="appMain">
+  <nav class="rail">
+    <h3>Projects</h3>
+    <div id="projList"></div>
+    <button class="btn" id="newProj" hidden>+ New project</button>
+  </nav>
+  <main class="main">
+    <select class="f railsel" id="projSel" aria-label="Project"></select>
+    <div id="status" class="banner" hidden></div>
+    <div class="head">
+      <div><h1 id="pName">Loading…</h1><p id="pDesc"></p></div>
+      <div class="acts"><button class="btn acc" id="newVer" hidden>Upload new version</button></div>
+    </div>
+    <div class="strip" id="strip" aria-label="Versions"></div>
+    <div class="bar">
+      <div class="seg" id="sizes"><button data-s="desk" class="on">Desktop</button><button data-s="tab">Tablet</button><button data-s="phone">Phone</button></div>
+      <label class="meta" for="pageSel" id="pageLbl">Screen</label><select class="f" id="pageSel" style="width:auto;min-height:40px;padding:6px 10px;font-size:14px"></select>
+      <label class="meta" for="cmpSel">Compare with</label><select class="f" id="cmpSel" style="width:auto;min-height:40px;padding:6px 10px;font-size:14px"></select>
+      <button class="btn" id="cmBtn" aria-pressed="false" title="Shortcut: C">Comment mode</button>
+      <button class="btn" id="gridBtn" aria-pressed="false">All screens</button>
+      <span class="hint" id="cmHint" hidden>Click anywhere on the screen to drop a pin</span>
+      <a class="btn" id="openNew" style="margin-left:auto" target="_blank" rel="noopener">Open full screen</a>
+    </div>
+    <div class="stage" id="stage"></div>
+  </main>
+  <aside class="side">
+    <div>
+      <div class="row" style="justify-content:space-between;align-items:center"><h2 id="vTitle">Version notes</h2><span id="vPill"></span></div>
+      <p class="meta" id="vMeta"></p>
+      <dl class="notes" id="vNotes"></dl>
+      <div class="steer" id="vSteerBox"></div>
+      <div id="vStatusWrap" hidden><label class="l" for="vStatus">Status</label>
+        <select class="f" id="vStatus"><option value="draft">Draft (only designers see it)</option><option value="review">In review</option><option value="changes">Changes requested</option><option value="approved">Approved, ready for dev</option></select></div>
+    </div>
+    <div>
+      <h3 style="font-size:16px;margin-bottom:6px">Share this version</h3>
+      <div class="share"><input type="text" id="shareUrl" readonly aria-label="Share link"><button class="btn" id="copyBtn">Copy</button></div>
+      <p class="meta" style="margin:6px 0 0">Anyone in your company can open it after signing in with their work account.</p>
+    </div>
+    <div>
+      <div class="row" style="justify-content:space-between;align-items:center"><h2>Feedback</h2><div class="tally" id="tally"></div></div>
+      <div class="cbar"><span id="openCount"></span><button class="lnk" id="resTog" type="button"></button></div>
+      <div class="fb" id="fb" style="margin-top:10px"></div>
+      <form id="cForm" style="margin-top:10px">
+        <div class="cbar" id="cCtx" hidden></div>
+        <label class="l" for="cText" id="cLbl">Add feedback on this version</label>
+        <textarea id="cText" placeholder="What should change, and why?"></textarea>
+        <div class="row" style="margin-top:8px"><button class="btn pri" data-k="comment">Comment</button><button class="btn" data-k="changes">Request changes</button><button class="btn" data-k="approve">Approve</button></div>
+      </form>
+    </div>
+  </aside>
+</div>
+
+<main class="main" id="settings" hidden style="max-width:760px;margin:0 auto">
+  <h1>Push prototypes from your computer</h1>
+  <p>Create a personal token, then push any folder with the <code>vibe</code> command. It works from Kiro, Claude Code or any terminal, and needs no repo access.</p>
+  <div class="row"><input type="text" id="tokName" placeholder="Token name, e.g. Work laptop" style="flex:1"><button class="btn pri" id="tokNew">Create token</button></div>
+  <div id="tokOut" hidden style="margin-top:12px"><p class="meta">Copy it now. You won't see it again.</p><div class="tok" id="tokVal"></div></div>
+  <h2 style="margin-top:28px;font-size:20px">Set up once</h2>
+  <pre class="cmd" id="cmdSetup"></pre>
+  <h2 style="margin-top:20px;font-size:20px">Push a version</h2>
+  <pre class="cmd">node vibe.mjs push ./my-prototype --project checkout-redesign \
+  --what "Moved express pay above the card fields" \
+  --why "Leads said returning customers use it most" \
+  --source Kiro</pre>
+  <h2 style="margin-top:20px;font-size:20px">Your tokens</h2>
+  <div id="tokList"></div>
+</main>
+
+<dialog id="dProj"><form method="dialog" id="fProj" class="modal-body">
+  <h2>New project</h2><p class="meta">A project holds every version of one prototype.</p>
+  <label class="l" for="pnName">Name</label><input type="text" id="pnName" required maxlength="80" placeholder="Checkout redesign">
+  <label class="l" for="pnDesc">What it's for</label><input type="text" id="pnDesc" maxlength="300" placeholder="One-page checkout for returning customers">
+  <label class="l" for="pnLinear">Linear team id (optional)</label><input type="text" id="pnLinear" maxlength="100" placeholder="Change requests become Linear issues">
+  <label class="l" for="pnMonday">Monday board id (optional)</label><input type="text" id="pnMonday" maxlength="30" inputmode="numeric" placeholder="Change requests become Monday items">
+  <div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok">Create project</button></div>
+</form></dialog>
+
+<dialog id="dVer"><form method="dialog" id="fVer" class="modal-body">
+  <h2 id="dvTitle">Upload new version</h2><p class="meta">Add the HTML plus its CSS, JS and images, or the whole exported folder. Several HTML pages become clickable screens. Steering files in .kiro/steering are recorded automatically.</p>
+  <div class="drop" id="drop"><div class="row" style="justify-content:center"><label class="btn" for="vFiles">Choose files</label><label class="btn" for="vDir">Choose folder</label></div>
+  <input type="file" id="vFiles" multiple hidden><input type="file" id="vDir" multiple hidden webkitdirectory><div class="files" id="fileList"></div></div>
+  <div class="row"><div style="flex:1 1 180px"><label class="l" for="vnSrc">Made with</label><select class="f" id="vnSrc"><option>Claude</option><option>Kiro</option><option>Figma Make</option><option>Other</option></select></div>
+  <div style="flex:2 1 240px"><label class="l" for="vnFig">Figma link (optional)</label><input type="url" id="vnFig" placeholder="https://www.figma.com/design/..."></div></div>
+  <label class="l" for="vnTicket">Ticket link (optional)</label><input type="url" id="vnTicket" placeholder="Linear, Monday or Jira link for this work">
+  <label class="l" for="vnWhat">What changed</label><textarea id="vnWhat" required></textarea>
+  <label class="l" for="vnWhy">Why</label><textarea id="vnWhy"></textarea>
+  <label class="l" for="vnStatus">Status</label><select class="f" id="vnStatus"><option value="review">In review (reviewers can see it)</option><option value="draft">Draft (only designers see it)</option></select>
+  <p class="meta" id="vErr" style="color:var(--acc2)"></p>
+  <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="vSave">Save version</button></div>
+</form></dialog>
+<div class="toast" id="toast"></div>
+</body>
+</html>

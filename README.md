@@ -1,2 +1,59 @@
-# vibe-review
-A place for your prototypes to gather stakeholder feedback
+# Vibe Review
+
+A self-hosted place where designers push vibe-coded prototypes (from Claude, Kiro, Figma Make or anything that outputs HTML), keep every version with notes on what changed and why, and share a company-only link with business leads for InVision-style review.
+
+IT installs it once. After that, designers push without asking anyone for repo access, and prototypes never leave your cloud.
+
+## What it does
+
+- **Push from anywhere.** Upload in the browser (files or a whole folder) or run `vibe push ./dist --project checkout --what "..."` from Kiro, Claude Code or a terminal.
+- **Clickable, multi-screen prototypes.** Every HTML page becomes a screen, and links between them work. Build output folders (`dist`, `build`) are detected.
+- **Versions with intent.** Each version records what changed, why, who, when, the tool it was made with, a Figma link and a ticket link.
+- **Design-system steering.** Steering files in `.kiro/steering` (or `.cursor/rules`) are recorded with each version, so reviewers and developers can see which rules it was built against.
+- **Pinned comments.** Reviewers drop numbered pins on any spot of a screen, reply, resolve, request changes or approve. "All screens" gives a thumbnail overview with open pins.
+- **Company-only access.** Microsoft Entra ID sign-in. A designer group can upload; everyone else in the tenant can review. Drafts are hidden from reviewers.
+- **Integrations.** Teams channel notifications, and change requests that become Linear issues or monday.com items.
+
+## Security model
+
+- Prototypes are served from a separate origin with signed, expiring URLs and a CSP `sandbox` header, so uploaded code runs with an opaque origin and can't read the app's cookies or call its API.
+- The app sends a strict CSP, uses `SameSite=Lax` HTTP-only cookies, and requires an app header on cookie-authenticated writes.
+- CLI tokens are stored hashed and can be revoked by their owner.
+
+## Run it locally
+
+```bash
+docker compose up --build
+# open http://localhost:8080 and use the dev sign-in
+```
+
+Or without Docker (Node 20+ and Postgres):
+
+```bash
+npm install
+cp .env.example .env   # set DEV_AUTH=true, DATABASE_URL, APP_URL=http://localhost:8080, PREVIEW_URL=http://127.0.0.1:8081
+npm run dev
+```
+
+## Push from your computer
+
+In the app, open **Push from your computer** to create a token, then:
+
+```bash
+curl -o vibe.mjs https://review.contoso.com/cli/vibe.mjs
+node vibe.mjs login https://review.contoso.com --token vr_...
+node vibe.mjs push ./my-prototype --project checkout-redesign --what "Moved express pay up" --why "Leads asked" --source Kiro
+```
+
+## Deploy
+
+See [docs/azure-setup.md](docs/azure-setup.md). The image is plain Docker, so other clouds work too: run it twice with `SERVE=app` and `SERVE=preview` behind two hostnames.
+
+## Develop
+
+```bash
+npm test          # needs Postgres; set TEST_DATABASE_URL
+npm run typecheck
+```
+
+Code map: `src/api.ts` (REST API), `src/preview.ts` + `src/runtime.ts` (sandboxed previews and the pin runtime), `src/bundle.ts` (upload handling), `src/auth.ts` (Entra sign-in, roles, tokens), `src/notify.ts` (Teams, Linear, monday), `web/` (front end, no build step), `cli/vibe.mjs` (push CLI).
