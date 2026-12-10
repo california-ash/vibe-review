@@ -4,6 +4,12 @@ A self-hosted place where designers push vibe-coded prototypes (from Claude, Kir
 
 IT installs it once. After that, designers push without asking anyone for repo access, and prototypes never leave your cloud.
 
+## Demo
+
+[![Vibe Review walkthrough: home, spaces, versions, pinned feedback and sharing](docs/media/demo-poster.png)](docs/media/demo.mp4)
+
+A 3.5-minute walkthrough of the reference prototype: the home screen and spaces, a project's version history, comparing versions, pinned feedback and change requests, and sharing. [Watch the video](docs/media/demo.mp4).
+
 ## What it does
 
 - **Push from anywhere.** Upload in the browser (files or a whole folder) or run `vibe push ./dist --project checkout --what "..."` from Kiro, Claude Code or a terminal.
