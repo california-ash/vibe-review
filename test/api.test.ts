@@ -15,9 +15,9 @@ let db: Db, app: any, preview: any;
 const sent: FeedbackEvent[] = [];
 const H = { "x-requested-with": "vibe-review" };
 
-async function signIn(name: string, role: string) {
+async function signIn(name: string, role: string, email = "") {
   const agent = request.agent(app);
-  await agent.post("/auth/dev").type("form").send({ name, role, next: "/" }).expect(302);
+  await agent.post("/auth/dev").type("form").send({ name, role, email, next: "/" }).expect(302);
   return agent;
 }
 
@@ -140,6 +140,51 @@ describe("designer flow", () => {
   it("explains a missing HTML file", async () => {
     const r = await designer.post(`/api/projects/${projectSlug}/versions`).set(H).field("what", "x").attach("files", Buffer.from("a{}"), { filepath: "a.css" }).expect(400);
     expect(r.body.error).toMatch(/No HTML file/);
+  });
+});
+
+describe("collaborators", () => {
+  const up = (agent: any, slug: string, what: string, status = "review") => agent.post(`/api/projects/${slug}/versions`).set(H)
+    .field("what", what).field("status", status).attach("files", Buffer.from("<p>hi</p>"), { filepath: "index.html" });
+
+  it("lets the owner invite designers, including ones who haven't signed in yet", async () => {
+    const owner = await signIn("Olive", "designer", "olive@acme.test");
+    const sam = await signIn("Sam", "designer", "sam@acme.test");
+    const slug = (await owner.post("/api/projects").set(H).send({ name: "Onboarding" }).expect(201)).body.slug;
+    await up(owner, slug, "v1").expect(201);
+
+    // Another designer can look and comment, but not push, until invited.
+    await up(sam, slug, "nope").expect(403);
+    expect((await sam.get(`/api/projects/${slug}`).expect(200)).body.can_edit).toBe(false);
+    await sam.post(`/api/projects/${slug}/members`).set(H).send({ email: "x@acme.test" }).expect(403);
+
+    const inv = (await owner.post(`/api/projects/${slug}/members`).set(H).send({ email: "SAM@acme.test" }).expect(201)).body;
+    expect(inv).toMatchObject({ name: "Sam", pending: false, link: `http://app.test/p/${slug}` });
+    expect(sent.at(-1)).toMatchObject({ kind: "invite", author: "Olive" });
+    await owner.post(`/api/projects/${slug}/members`).set(H).send({ email: "sam@acme.test" }).expect(409);
+    await owner.post(`/api/projects/${slug}/members`).set(H).send({ email: "olive@acme.test" }).expect(409);
+    await owner.post(`/api/projects/${slug}/members`).set(H).send({ email: "not an email" }).expect(400);
+    expect((await up(sam, slug, "Sam's pass").expect(201)).body.number).toBe(2);
+    expect((await sam.get("/api/projects").expect(200)).body.find((p: any) => p.slug === slug).can_edit).toBe(true);
+
+    // Invite by email before first sign-in: claimed when they sign in.
+    await owner.post(`/api/projects/${slug}/members`).set(H).send({ email: "ria@acme.test" }).expect(201);
+    let m = (await owner.get(`/api/projects/${slug}/members`).expect(200)).body;
+    expect(m.owner.name).toBe("Olive");
+    expect(m.members.map((x: any) => [x.name, x.pending])).toEqual([["Sam", false], ["ria@acme.test", true]]);
+    const ria = await signIn("Ria", "reviewer", "ria@acme.test");
+    // A reviewer who is invited can push, and sees the project's drafts.
+    const d = (await up(ria, slug, "Ria's draft", "draft").expect(201)).body;
+    await ria.get(`/api/versions/${d.id}`).expect(200);
+    m = (await owner.get(`/api/projects/${slug}/members`).expect(200)).body;
+    expect(m.members.find((x: any) => x.name === "Ria").pending).toBe(false);
+
+    // Members can leave; only editors can remove others.
+    const lee = await signIn("Lee", "reviewer");
+    const samRow = m.members.find((x: any) => x.name === "Sam");
+    await lee.delete(`/api/projects/${slug}/members/${samRow.id}`).set(H).expect(403);
+    await sam.delete(`/api/projects/${slug}/members/${samRow.id}`).set(H).expect(200);
+    await up(sam, slug, "gone").expect(403);
   });
 });
 

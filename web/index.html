@@ -35,7 +35,7 @@
     <div class="crumb pcrumb" id="pCrumb"></div>
     <div class="head">
       <div><h1 id="pName">Loading…</h1><p id="pDesc"></p></div>
-      <div class="acts"><button class="btn acc" id="newVer" hidden>Upload new version</button></div>
+      <div class="acts"><button class="people" id="people" hidden aria-label="Collaborators"></button><button class="btn" id="inviteBtn" hidden>Invite</button><button class="btn acc" id="newVer" hidden>Upload new version</button></div>
     </div>
     <div class="strip" id="strip" aria-label="Versions"></div>
     <div class="bar">
@@ -123,6 +123,16 @@
   <label class="l" for="vnStatus">Status</label><select class="f" id="vnStatus"><option value="review">In review (reviewers can see it)</option><option value="draft">Draft (only designers see it)</option></select>
   <p class="meta" id="vErr" style="color:var(--acc2)"></p>
   <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="vSave">Save version</button></div>
+</form></dialog>
+<dialog id="dInvite"><form method="dialog" id="fInvite" class="modal-body">
+  <h2>Collaborators</h2><p class="meta" id="invIntro">Collaborators can upload new versions, change status and edit this project. Everyone in your company can already view it and leave feedback.</p>
+  <div id="invAdd"><label class="l" for="invEmail">Invite a designer by work email</label>
+  <div class="row" style="flex-wrap:nowrap"><input type="email" id="invEmail" maxlength="200" placeholder="sam@yourcompany.com" autocomplete="off"><button class="btn pri" id="invSend" value="invite">Invite</button></div>
+  <p class="meta" id="invErr" style="color:var(--acc2);min-height:1.2em;margin:6px 0 0"></p></div>
+  <div class="mlist" id="invList"></div>
+  <label class="l" for="invLink">Project link to send them</label>
+  <div class="row" style="flex-wrap:nowrap"><input type="text" id="invLink" readonly><button class="btn" type="button" id="invCopy">Copy</button></div>
+  <div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Done</button></div>
 </form></dialog>
 <div class="toast" id="toast"></div>
 </body>

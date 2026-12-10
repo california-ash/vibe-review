@@ -5,7 +5,7 @@ import type { Config } from "./config.js";
  * Failures are logged and never block the designer or reviewer.
  */
 export interface FeedbackEvent {
-  kind: "comment" | "changes" | "approve" | "version";
+  kind: "comment" | "changes" | "approve" | "version" | "invite";
   project: { name: string; linear_team_id?: string | null; monday_board_id?: string | null };
   versionNumber: number;
   author: string;
@@ -17,7 +17,8 @@ export interface FeedbackEvent {
 export interface Notifier { send(e: FeedbackEvent): Promise<{ externalUrl?: string }> }
 
 const title = (e: FeedbackEvent) =>
-  e.kind === "version" ? `${e.project.name}: v${e.versionNumber} is ready for review`
+  e.kind === "invite" ? `${e.author} invited a collaborator to ${e.project.name}`
+  : e.kind === "version" ? `${e.project.name}: v${e.versionNumber} is ready for review`
   : e.kind === "approve" ? `${e.project.name} v${e.versionNumber} approved by ${e.author}`
   : e.kind === "changes" ? `${e.project.name} v${e.versionNumber}: change requested${e.screen ? ` on ${e.screen}` : ""}`
   : `${e.project.name} v${e.versionNumber}: new comment from ${e.author}`;

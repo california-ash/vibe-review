@@ -26,7 +26,16 @@ async function upsertUser(db: Db, subject: string, name: string, email: string |
      RETURNING id, name, email, role`,
     [subject, name, email, role],
   );
-  return r.rows[0];
+  const u: User = r.rows[0];
+  if (email) {
+    // Claim project invites that were sent to this address before the person first signed in.
+    const e = email.toLowerCase();
+    await db.query(
+      `UPDATE project_members m SET user_id=$1, email=NULL WHERE m.email=$2
+         AND NOT EXISTS (SELECT 1 FROM project_members x WHERE x.project_id=m.project_id AND x.user_id=$1)`, [u.id, e]);
+    await db.query("DELETE FROM project_members WHERE email=$1", [e]);
+  }
+  return u;
 }
 
 /** Loads the user from the session cookie or a CLI bearer token. */
@@ -104,6 +113,7 @@ export function authRoutes(c: Config, db: Db): Router {
 <body style="font:16px system-ui;max-width:420px;margin:60px auto;padding:0 16px"><h1>Dev sign-in</h1><p>DEV_AUTH is on. Never enable it in production.</p>
 <form method=post action="/auth/dev"><input type=hidden name=next value="${next.replace(/"/g, "&quot;")}">
 <p><label>Name<br><input name=name value="Dana Designer" style="font:inherit;padding:8px;width:100%"></label></p>
+<p><label>Email (optional)<br><input name=email type=email placeholder="dana@example.com" style="font:inherit;padding:8px;width:100%"></label></p>
 <p><label>Role<br><select name=role style="font:inherit;padding:8px"><option>designer</option><option>reviewer</option><option>admin</option></select></label></p>
 <button style="font:inherit;padding:10px 16px">Sign in</button></form>`);
     });
@@ -111,7 +121,8 @@ export function authRoutes(c: Config, db: Db): Router {
       try {
         const role = (["reviewer", "designer", "admin"].includes(req.body.role) ? req.body.role : "reviewer") as Role;
         const name = String(req.body.name || "Dev user").slice(0, 80);
-        const u = await upsertUser(db, "dev:" + name.toLowerCase(), name, null, role);
+        const email = /^[^\s@]+@[^\s@]+$/.test(String(req.body.email || "")) ? String(req.body.email).slice(0, 200) : null;
+        const u = await upsertUser(db, "dev:" + name.toLowerCase(), name, email, role);
         req.session = { uid: u.id };
         res.redirect(safeNext(req.body.next));
       } catch (e) { next(e); }

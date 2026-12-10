@@ -25,6 +25,11 @@ const cur = { size: "desk", page: null, grid: false, cmp: "", cmpVersion: null }
 let cmode = false, pending = null, replyTo = null, showRes = false, focusId = null;
 let frames = []; // [{el, v, i, page}]
 const isDesigner = () => me && me.role !== "reviewer";
+const canEdit = () => !!project?.can_edit;
+let members = null; // { owner, members, can_edit } for the open project
+const AV = ["#2f6fde", "#2f7a4a", "#e8703a", "#1f8a8a", "#c98a12", "#c2456b"];
+const avColor = (s) => AV[[...String(s || "")].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7) % AV.length];
+const avatar = (name, key) => `<span class="av" style="background:${avColor(key || name)}" title="${esc(name)}">${initial(name)}</span>`;
 let previewOrigin = "";
 
 // ---------- routing ----------
@@ -61,6 +66,8 @@ async function load() {
       const latest = project?.versions?.[project.versions.length - 1];
       version = latest ? await api("/versions/" + latest.id) : null;
     }
+    if (project && members?.pid !== project.id) members = null;
+    if (project && !members) api(`/projects/${project.id}/members`).then((m) => { members = { ...m, pid: project.id }; renderPeople(); }).catch(() => {});
     if (version) { previewOrigin = new URL(version.preview_base).origin; comments = await api(`/versions/${version.id}/comments`); }
     else comments = [];
     status("");
@@ -151,12 +158,13 @@ function render(rebuildStage) {
   if (!isProj) { renderHome(); return; }
   const sp = project && spaces.find((s) => s.id === project.space_id);
   $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : "Unsorted")}</a>` +
-    (project && isDesigner() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">Unsorted</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
+    (project && canEdit() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">Unsorted</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
   $("projSel").innerHTML = projects.map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
   $("newProj").hidden = !isDesigner();
   $("pName").textContent = project ? project.name : isDesigner() ? "Create your first project" : "Nothing shared with you yet";
   $("pDesc").textContent = project ? project.description : isDesigner() ? "Then upload a prototype, or push one from your computer with the vibe command." : "";
-  $("newVer").hidden = !(project && isDesigner());
+  $("newVer").hidden = !(project && canEdit());
+  renderPeople();
   const vs = project?.versions || [];
   $("strip").innerHTML = vs.slice().reverse().map((x) => `<a class="ver${version && x.id === version.id ? " on" : ""}" href="/v/${esc(x.id)}" data-nav style="color:inherit;text-decoration:none"><b>v${x.number}</b> <span class="pill ${esc(x.status)}">${esc(STATUS[x.status])}</span><small>${esc(fmt(x.created_at))} · ${x.open_count ? `<b>${x.open_count} open</b>` : `${x.comment_count} feedback`}</small></a>`).join("");
   $("cmpSel").innerHTML = `<option value="">No comparison</option>` + vs.filter((x) => !version || x.id !== version.id).map((x) => `<option value="${esc(x.id)}"${x.id === cur.cmp ? " selected" : ""}>v${x.number}</option>`).join("");
@@ -175,7 +183,7 @@ function renderStage() {
   const st = $("stage");
   frames = [];
   if (!version) {
-    st.innerHTML = `<div class="empty"><div><h2>${isDesigner() && project ? "Upload version 1" : "Nothing to preview"}</h2><p>${isDesigner() && project ? "Upload the HTML and CSS, or the exported folder, or push it with the vibe command." : ""}</p></div></div>`;
+    st.innerHTML = `<div class="empty"><div><h2>${canEdit() ? "Upload version 1" : "Nothing to preview"}</h2><p>${canEdit() ? "Upload the HTML and CSS, or the exported folder, or push it with the vibe command." : ""}</p></div></div>`;
     return;
   }
   if (cur.grid) {
@@ -207,7 +215,7 @@ function renderSide() {
   $("vNotes").innerHTML = v ? `<dt>What changed</dt><dd>${esc(v.what)}</dd>${v.why ? `<dt>Why</dt><dd>${esc(v.why)}</dd>` : ""}` : "";
   const st = v?.steering || [];
   $("vSteerBox").innerHTML = st.length ? `<dt class="meta" style="font-weight:600;margin-top:10px">Built with ${st.length} steering file${st.length > 1 ? "s" : ""}</dt>` + st.map((f) => `<details><summary>${esc(f.path)}</summary><pre>${esc(f.content)}</pre></details>`).join("") : v ? `<p class="meta" style="margin:10px 0 0">No steering files recorded for this version.</p>` : "";
-  $("vStatusWrap").hidden = !(v && isDesigner());
+  $("vStatusWrap").hidden = !(v && canEdit());
   if (v) $("vStatus").value = v.status;
   $("shareUrl").value = v ? `${location.origin}/v/${v.id}` : "";
   $("copyBtn").disabled = !v;
@@ -390,11 +398,57 @@ async function loadSettings() {
 $("tokNew").onclick = async () => { try { const t = await api("/tokens", { method: "POST", json: { name: $("tokName").value || "CLI" } }); $("tokOut").hidden = false; $("tokVal").textContent = t.token; loadSettings(); } catch (err) { toast(err.message); } };
 document.addEventListener("click", async (e) => { const b = e.target.closest("[data-tokdel]"); if (b) { await api("/tokens/" + b.dataset.tokdel, { method: "DELETE" }).catch((err) => toast(err.message)); loadSettings(); } });
 
+// ---------- collaborators ----------
+function renderPeople() {
+  const show = view === "project" && !!project && !!members && members.pid === project.id;
+  $("people").hidden = !show; $("inviteBtn").hidden = !(show && members.can_edit);
+  if (!show) return;
+  const all = [members.owner, ...members.members.filter((m) => !m.pending)].filter(Boolean);
+  const pend = members.members.filter((m) => m.pending).length;
+  $("people").innerHTML = all.slice(0, 4).map((u) => avatar(u.name, u.email || u.name)).join("") + (all.length > 4 ? `<span class="av more">+${all.length - 4}</span>` : "");
+  $("people").title = all.map((u) => u.name).join(", ") + (pend ? ` and ${pend} invited` : "");
+  if ($("dInvite").open) renderInvite();
+}
+function renderInvite() {
+  const m = members; if (!m) return;
+  $("invAdd").hidden = !m.can_edit;
+  $("invIntro").textContent = m.can_edit
+    ? "Collaborators can upload new versions, change status and edit this project. Everyone in your company can already view it and leave feedback."
+    : "These people can upload new versions of this project. Ask one of them to invite you if you need to.";
+  const row = (u, tag, del) => `<div class="mrow">${avatar(u.name, u.email || u.name)}<div class="who2"><b>${esc(u.name)}</b><span>${esc(u.email && u.email !== u.name ? u.email : tag === "Invited" ? "Joins when they first sign in" : "")}</span></div>${tag ? `<span class="tag">${tag}</span>` : ""}${del ? `<button class="lnk" type="button" data-mdel="${esc(u.id)}">${u.user_id === me?.id ? "Leave" : "Remove"}</button>` : ""}</div>`;
+  $("invList").innerHTML = (m.owner ? row(m.owner, "Owner", false) : "") +
+    m.members.map((u) => row(u, u.pending ? "Invited" : "", m.can_edit || u.user_id === me?.id)).join("");
+  $("invLink").value = `${location.origin}/p/${project.slug}`;
+}
+$("people").onclick = $("inviteBtn").onclick = () => { $("invErr").textContent = ""; $("invEmail").value = ""; renderInvite(); $("dInvite").showModal(); if (members?.can_edit) $("invEmail").focus(); };
+$("fInvite").onsubmit = async (e) => {
+  if (e.submitter?.value !== "invite") return;
+  e.preventDefault();
+  const email = $("invEmail").value.trim(); if (!email) { $("invEmail").focus(); return; }
+  try {
+    const r = await api(`/projects/${project.id}/members`, { method: "POST", json: { email } });
+    $("invEmail").value = ""; $("invErr").textContent = "";
+    toast(r.pending ? `Invited ${r.email}. Send them the project link.` : `${r.name} can now upload versions`);
+    members = { ...(await api(`/projects/${project.id}/members`)), pid: project.id }; renderPeople(); renderInvite();
+  } catch (err) { $("invErr").textContent = err.message; }
+};
+$("invCopy").onclick = async () => { try { await navigator.clipboard.writeText($("invLink").value); toast("Link copied"); } catch { $("invLink").select(); toast("Select and copy the link"); } };
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-mdel]"); if (!b) return;
+  const leaving = members?.members.find((m) => m.id === b.dataset.mdel)?.user_id === me?.id;
+  try {
+    await api(`/projects/${project.id}/members/${b.dataset.mdel}`, { method: "DELETE" });
+    toast(leaving ? "You left this project" : "Removed");
+    if (leaving) { $("dInvite").close(); members = null; load(); return; }
+    members = { ...(await api(`/projects/${project.id}/members`)), pid: project.id }; renderPeople(); renderInvite();
+  } catch (err) { toast(err.message); }
+});
+
 // ---------- boot ----------
 (async () => {
   try { me = await api("/me"); } catch { return; }
   $("whoName").textContent = `${me.name} · ${me.role === "reviewer" ? "Reviewer" : me.role === "admin" ? "Admin" : "Designer"}`;
-  $("settingsBtn").hidden = !isDesigner();
+  $("settingsBtn").hidden = false;
   $("settingsBtn").onclick = (e) => { e.preventDefault(); go("/settings"); };
   load();
 })();

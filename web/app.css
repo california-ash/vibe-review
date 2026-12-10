@@ -76,7 +76,7 @@ button{cursor:pointer}
 .c .h b{color:var(--ink)}
 .c p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .c .x{border:0;background:none;color:var(--mute);font-size:13px;padding:0}
-textarea,input[type=text],input[type=url],select.f{width:100%;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px 12px;font-size:16px}
+textarea,input[type=text],input[type=url],input[type=email],select.f{width:100%;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:10px 12px;font-size:16px}
 textarea{min-height:84px;resize:vertical}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 label.l{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}
@@ -174,3 +174,13 @@ a.navb{text-decoration:none}
 .theme button{border:0;background:none;border-radius:6px;min-height:30px;padding:0 10px;font-size:13px;color:var(--mute)}
 .theme button.on{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 @media(display-mode:standalone){.top{padding-top:14px}}
+
+/* collaborators */
+.people{display:flex;align-items:center;border:0;background:none;padding:0 4px 0 0;cursor:pointer;min-height:36px}
+.people .av{width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;font:600 12px system-ui,sans-serif;color:#fff;border:2px solid var(--bg);margin-left:-8px}
+.people .av:first-child{margin-left:0}.people .more{background:var(--soft);color:var(--ink)}
+.mlist{margin:14px 0 4px;border-top:1px solid var(--line)}
+.mrow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.mrow .av{width:30px;height:30px;border-radius:50%;flex:none;display:inline-grid;place-items:center;font:600 12px system-ui,sans-serif;color:#fff}
+.mrow .who2{flex:1;min-width:0}.mrow .who2 b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mrow .who2 span{font-size:13px;color:var(--mute)}
+.mrow .tag{font-size:12px;color:var(--mute);background:var(--soft);border-radius:10px;padding:2px 8px}

@@ -11,7 +11,8 @@ IT installs it once. After that, designers push without asking anyone for repo a
 - **Versions with intent.** Each version records what changed, why, who, when, the tool it was made with, a Figma link and a ticket link.
 - **Design-system steering.** Steering files in `.kiro/steering` (or `.cursor/rules`) are recorded with each version, so reviewers and developers can see which rules it was built against.
 - **Pinned comments.** Reviewers drop numbered pins on any spot of a screen, reply, resolve, request changes or approve. "All screens" gives a thumbnail overview with open pins.
-- **Company-only access.** Microsoft Entra ID sign-in. A designer group can upload; everyone else in the tenant can review. Drafts are hidden from reviewers.
+- **Company-only access.** Microsoft Entra ID sign-in. A designer group can create projects; each project's owner and invited collaborators can upload to it; everyone else in the tenant can review. Drafts are hidden from reviewers.
+- **Invite collaborators.** A project's owner invites other designers by work email. Collaborators can upload versions, change status and invite others; people invited before their first sign-in join automatically when they sign in. Inviting someone from outside the designer group gives them upload rights on that project only, with no IT ticket.
 - **Spaces and a home screen.** Organise projects by team, product area or client. Home shows every space and the recently updated projects with live thumbnails.
 - **Calm look, light and dark.** A quiet workspace style with a System, Light and Dark switch.
 - **Installs as a Mac app.** The app is installable (Safari: File > Add to Dock; Chrome or Edge: Install), so it opens in its own window with its own icon.
