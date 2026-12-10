@@ -16,7 +16,11 @@ async function api(path, opts = {}) {
   return j;
 }
 
-let me = null, projects = [], project = null, version = null, comments = [];
+let me = null, projects = [], spaces = [], project = null, version = null, comments = [];
+let view = "home", curSpace = null, q = "", editingSpace = null;
+const COLORS = ["#2f6fde", "#2f7a4a", "#e8703a", "#1f8a8a", "#c98a12", "#c2456b", "#787774"];
+const initial = (n) => esc((String(n || "?").trim()[0] || "?").toUpperCase());
+const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || "") ? c : "#787774");
 const cur = { size: "desk", page: null, grid: false, cmp: "", cmpVersion: null };
 let cmode = false, pending = null, replyTo = null, showRes = false, focusId = null;
 let frames = []; // [{el, v, i, page}]
@@ -29,7 +33,8 @@ function route() {
   if (p[0] === "settings") return { settings: true };
   if (p[0] === "v" && p[1]) return { v: p[1], c: p[2] === "c" ? p[3] : null };
   if (p[0] === "p" && p[1]) return { p: p[1] };
-  return {};
+  if (p[0] === "s" && p[1]) return { s: p[1] };
+  return { home: true };
 }
 function go(path) { if (location.pathname !== path) history.pushState(null, "", path); load(); }
 window.addEventListener("popstate", load);
@@ -39,7 +44,13 @@ async function load() {
   $("appMain").hidden = !!r.settings; $("settings").hidden = !r.settings;
   if (r.settings) return loadSettings();
   try {
-    projects = await api("/projects");
+    [projects, spaces] = await Promise.all([api("/projects"), api("/spaces")]);
+    view = r.home ? "home" : r.s ? "space" : "project";
+    if (view !== "project") {
+      curSpace = r.s || null; project = null; version = null; comments = []; frames = [];
+      if (cmode) setCmode(false);
+      status(""); render(true); return;
+    }
     if (r.v) {
       version = await api("/versions/" + r.v);
       if (!project || project.id !== version.project_id) project = await api("/projects/" + version.project_id);
@@ -59,8 +70,88 @@ async function load() {
 }
 
 // ---------- render ----------
+// ---------- spaces & home ----------
+const inSpace = (sid) => projects.filter((p) => (sid === "unsorted" ? !spaces.some((s) => s.id === p.space_id) : p.space_id === sid));
+function spaceList() {
+  const list = spaces.map((s) => ({ ...s, color: safeColor(s.color) }));
+  if (inSpace("unsorted").length) list.push({ id: "unsorted", slug: "unsorted", name: "Unsorted", description: "Projects not in a space yet", color: "#9b9a97" });
+  return list;
+}
+function renderRail() {
+  const openS = view === "space" ? curSpace : project ? (spaces.find((s) => s.id === project.space_id)?.slug ?? "unsorted") : null;
+  $("homeNav").classList.toggle("on", view === "home");
+  $("projList").innerHTML = spaceList().map((s) => {
+    const ps = inSpace(s.id);
+    return `<a class="navb${view === "space" && curSpace === s.slug ? " on" : ""}" href="/s/${esc(s.slug)}" data-nav><span class="dot" style="background:${s.color}">${initial(s.name)}</span>${esc(s.name)}<span class="n">${ps.length}</span></a>` +
+      (s.slug === openS ? `<div class="sub">${ps.map((p) => `<a class="proj${project && p.id === project.id ? " on" : ""}" href="/p/${esc(p.slug)}" data-nav style="color:inherit;text-decoration:none"><b>${esc(p.name)}</b></a>`).join("")}</div>` : "");
+  }).join("") || `<p class="meta" style="margin:4px 10px">${isDesigner() ? "Create a space for a team or product area." : "Nothing shared yet."}</p>`;
+  $("newSpace").hidden = $("newProj").hidden = !isDesigner();
+}
+function projCard(p) {
+  return `<a class="card" href="/p/${esc(p.slug)}" data-nav style="text-decoration:none"><div class="shot" ${p.thumb_url ? `data-thumb="${esc(p.thumb_url)}"` : ""}>${p.thumb_url ? "" : `<div class="none">No versions yet</div>`}</div>` +
+    `<div class="pb"><b>${esc(p.name)}</b><div class="row2">${p.latest_number ? `<span class="pill ${esc(p.latest_status)}">${esc(STATUS[p.latest_status])}</span> v${p.latest_number}${p.open_count ? ` · ${p.open_count} open` : ""}` : "Empty"}<span style="margin-left:auto">${esc(fmt(p.updated_at))}</span></div></div></a>`;
+}
+function fillThumbs(root) {
+  root.querySelectorAll("[data-thumb]").forEach((el) => {
+    if (!/^https?:\/\//.test(el.dataset.thumb)) return;
+    const fr = document.createElement("iframe"); fr.setAttribute("sandbox", "allow-scripts"); fr.tabIndex = -1; fr.title = ""; fr.loading = "lazy"; fr.src = el.dataset.thumb; el.appendChild(fr);
+    const fit = () => { fr.style.transform = `scale(${el.clientWidth / 1280})`; }; fit(); new ResizeObserver(fit).observe(el);
+  });
+}
+function renderHome() {
+  const h = $("homeView");
+  const match = (p) => !q || (p.name + " " + (p.description || "")).toLowerCase().includes(q);
+  if (view === "home") {
+    const recent = projects.filter(match).slice(0, 8);
+    h.innerHTML = `<div class="hh"><div><h1>Home</h1><p>Your team's prototypes, organised by space.</p></div><div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search projects" aria-label="Search projects"></div></div>
+      <div class="sec"><h2>Spaces</h2><div class="grid">${spaceList().map((s) => { const n = inSpace(s.id).length;
+        return `<a class="card" href="/s/${esc(s.slug)}" data-nav style="text-decoration:none"><div class="band2" style="background:color-mix(in srgb,${s.color} 16%,var(--panel))"><span class="dot" style="background:${s.color}">${initial(s.name)}</span></div><div class="body"><b>${esc(s.name)}</b><span class="meta">${esc(s.description)}</span><span class="meta">${n} project${n === 1 ? "" : "s"}${s.updated_at ? ` · updated ${esc(fmt(s.updated_at))}` : ""}</span></div></a>`; }).join("")}${isDesigner() ? `<button class="card add" data-newspace>+ New space</button>` : ""}</div></div>
+      <div class="sec"><h2>${q ? "Matching projects" : "Recently updated"}</h2><div class="grid">${recent.map(projCard).join("") || `<p class="meta">${q ? "No projects match." : isDesigner() ? "No projects yet. Create a space, then a project." : "Nothing has been shared with you yet."}</p>`}</div></div>`;
+  } else {
+    const s = spaceList().find((x) => x.slug === curSpace);
+    if (!s) { h.innerHTML = `<div class="crumb"><a href="/" data-nav>Home</a></div><h1>Space not found</h1>`; return; }
+    const ps = inSpace(s.id).filter(match);
+    h.innerHTML = `<div class="crumb"><a href="/" data-nav style="color:inherit">Home</a>/<span>${esc(s.name)}</span></div>
+      <div class="hh"><span class="dot" style="background:${s.color};width:44px;height:44px;border-radius:10px;font-size:20px">${initial(s.name)}</span><div><h1>${esc(s.name)}</h1><p>${esc(s.description)}</p></div>
+      <div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search this space" aria-label="Search this space">${isDesigner() && s.id !== "unsorted" ? `<button class="btn" data-editspace="${esc(s.id)}">Edit space</button>` : ""}${isDesigner() ? `<button class="btn acc" data-newproj="${esc(s.id)}">+ New project</button>` : ""}</div></div>
+      <div class="grid">${ps.map(projCard).join("") || `<p class="meta">No projects in this space yet.</p>`}</div>`;
+  }
+  const qi = $("homeQ"); qi.value = q;
+  qi.oninput = (e) => { q = e.target.value.trim().toLowerCase(); const pos = e.target.selectionStart; renderHome(); const n = $("homeQ"); n.focus(); n.setSelectionRange(pos, pos); };
+  fillThumbs(h);
+}
+function openSpace(sp) {
+  editingSpace = sp || null; $("fSpace").reset();
+  $("dsTitle").textContent = sp ? "Edit space" : "New space"; $("snName").value = sp?.name || ""; $("snDesc").value = sp?.description || "";
+  const col = sp?.color || COLORS[spaces.length % COLORS.length];
+  $("snColors").innerHTML = COLORS.map((c, i) => `<label><input type="radio" name="snColor" value="${c}"${c === col ? " checked" : ""} aria-label="Colour ${i + 1}"><span style="background:${c}"></span></label>`).join("");
+  $("snDel").hidden = !sp; $("dSpace").showModal();
+}
+$("newSpace").onclick = () => openSpace(null);
+$("dSpace").addEventListener("close", async () => {
+  const rv = $("dSpace").returnValue;
+  try {
+    if (rv === "delete" && editingSpace) { await api("/spaces/" + editingSpace.id, { method: "DELETE" }); toast("Space deleted"); go("/"); return; }
+    if (rv !== "ok") return;
+    const body = { name: $("snName").value, description: $("snDesc").value, color: document.querySelector("input[name=snColor]:checked")?.value };
+    if (editingSpace) { await api("/spaces/" + editingSpace.id, { method: "PATCH", json: body }); toast("Space saved"); load(); }
+    else { const sp = await api("/spaces", { method: "POST", json: body }); toast("Space created"); go("/s/" + sp.slug); }
+  } catch (err) { toast(err.message); }
+});
+function openProj(spaceId) {
+  $("fProj").reset();
+  $("pnSpace").innerHTML = `<option value="">Unsorted</option>` + spaces.map((s) => `<option value="${esc(s.id)}"${s.id === spaceId ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  $("dProj").showModal();
+}
+
 function render(rebuildStage) {
-  $("projList").innerHTML = projects.map((p) => `<a class="proj${project && p.id === project.id ? " on" : ""}" href="/p/${esc(p.slug)}" data-nav style="color:inherit;text-decoration:none"><b>${esc(p.name)}</b><span>${p.latest_number ? `v${p.latest_number} · ${esc(STATUS[p.latest_status])}` : "No versions yet"}</span></a>`).join("") || `<p class="meta" style="margin:4px">${isDesigner() ? "No projects yet." : "Nothing has been shared yet."}</p>`;
+  renderRail();
+  const isProj = view === "project";
+  $("homeView").hidden = isProj; $("projMain").hidden = $("side").hidden = !isProj;
+  if (!isProj) { renderHome(); return; }
+  const sp = project && spaces.find((s) => s.id === project.space_id);
+  $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : "Unsorted")}</a>` +
+    (project && isDesigner() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">Unsorted</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
   $("projSel").innerHTML = projects.map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
   $("newProj").hidden = !isDesigner();
   $("pName").textContent = project ? project.name : isDesigner() ? "Create your first project" : "Nothing shared with you yet";
@@ -211,10 +302,17 @@ document.addEventListener("click", async (e) => {
   if (e.target.closest("[data-cx]")) { pending = null; replyTo = null; renderCtx(); syncPins(); return; }
   const sc = e.target.closest("[data-scr]");
   if (sc) { cur.grid = false; cur.page = sc.dataset.scr; render(true); return; }
+  if (e.target.closest("[data-newspace]")) { openSpace(null); return; }
+  const es = e.target.closest("[data-editspace]"); if (es) { openSpace(spaces.find((s) => s.id === es.dataset.editspace)); return; }
+  const np = e.target.closest("[data-newproj]"); if (np) { openProj(np.dataset.newproj === "unsorted" ? "" : np.dataset.newproj); return; }
   const pn = e.target.closest("[data-pin]");
   if (pn && !e.target.closest("button")) { const c = comments.find((z) => z.id === pn.dataset.pin); if (c) { if (cur.grid) { cur.grid = false; cur.page = c.screen; render(true); } showScreen(c.screen, c.id); } }
 });
 $("projSel").onchange = (e) => go("/p/" + e.target.value);
+document.addEventListener("change", async (e) => {
+  if (e.target.id !== "moveSel" || !project) return;
+  try { await api("/projects/" + project.id, { method: "PATCH", json: { space_id: e.target.value || null } }); toast("Moved"); load(); } catch (err) { toast(err.message); }
+});
 $("pageSel").onchange = (e) => { if (cur.grid) { cur.grid = false; cur.page = e.target.value; render(true); } else showScreen(e.target.value); };
 $("cmpSel").onchange = async (e) => { cur.cmp = e.target.value; cur.cmpVersion = cur.cmp ? await api("/versions/" + cur.cmp).catch(() => null) : null; render(true); };
 $("sizes").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; cur.size = b.dataset.s; for (const x of $("sizes").children) x.classList.toggle("on", x === b); for (const d of document.querySelectorAll(".dev")) d.className = "dev " + cur.size; };
@@ -251,11 +349,11 @@ async function refreshComments() {
 setInterval(() => { if (document.visibilityState === "visible" && version && !$("appMain").hidden) refreshComments().catch(() => {}); }, 15000);
 
 // ---------- create project / version ----------
-$("newProj").onclick = () => { $("fProj").reset(); $("dProj").showModal(); };
+$("newProj").onclick = () => openProj(view === "space" ? spaces.find((s) => s.slug === curSpace)?.id || "" : project?.space_id || "");
 $("dProj").addEventListener("close", async () => {
   if ($("dProj").returnValue !== "ok") return;
   try {
-    const p = await api("/projects", { method: "POST", json: { name: $("pnName").value, description: $("pnDesc").value, linear_team_id: $("pnLinear").value || undefined, monday_board_id: $("pnMonday").value || undefined } });
+    const p = await api("/projects", { method: "POST", json: { name: $("pnName").value, description: $("pnDesc").value, linear_team_id: $("pnLinear").value || undefined, monday_board_id: $("pnMonday").value || undefined, space_id: $("pnSpace").value || null } });
     go("/p/" + p.slug); $("newVer").click();
   } catch (err) { toast(err.message); }
 });
@@ -300,3 +398,15 @@ document.addEventListener("click", async (e) => { const b = e.target.closest("[d
   $("settingsBtn").onclick = (e) => { e.preventDefault(); go("/settings"); };
   load();
 })();
+
+// ---------- theme ----------
+{
+  let theme = "system";
+  try { theme = localStorage.getItem("vr-theme") || "system"; } catch {}
+  const apply = () => {
+    if (theme === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", theme);
+    for (const b of $("theme").children) b.classList.toggle("on", b.dataset.t === theme);
+  };
+  $("theme").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; theme = b.dataset.t; try { localStorage.setItem("vr-theme", theme); } catch {} apply(); };
+  apply();
+}

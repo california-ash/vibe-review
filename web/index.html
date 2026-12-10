@@ -5,22 +5,34 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vibe Review</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-512.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<script src="/theme.js"></script>
 <script type="module" src="/app.js"></script>
 </head>
 <body>
 <header class="top">
   <a class="brand" href="/" style="color:inherit;text-decoration:none"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="5" width="20" height="16" rx="3" fill="currentColor" opacity=".35"/><rect x="6" y="8" width="20" height="16" rx="3" fill="currentColor"/><path d="M11 14l3 3 6-6" stroke="#4fb3e8" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>Vibe Review</a>
-  <div class="who"><span id="whoName">Loading…</span><a class="btn ghost" id="settingsBtn" href="/settings" hidden>Push from your computer</a><button class="btn ghost" id="logoutBtn">Sign out</button></div>
+  <div class="who"><div class="theme" id="theme" role="group" aria-label="Theme"><button data-t="system">System</button><button data-t="light">Light</button><button data-t="dark">Dark</button></div><span id="whoName">Loading…</span><a class="btn ghost" id="settingsBtn" href="/settings" hidden>Push from your computer</a><button class="btn ghost" id="logoutBtn">Sign out</button></div>
 </header>
 <div class="app" id="appMain">
   <nav class="rail">
-    <h3>Projects</h3>
+    <a class="navb" id="homeNav" href="/" data-nav>Home</a>
+    <div class="gap"></div>
+    <h3>Spaces</h3>
     <div id="projList"></div>
-    <button class="btn" id="newProj" hidden>+ New project</button>
+    <div class="gap"></div>
+    <button class="btn" id="newSpace" hidden>+ New space</button>
+    <button class="btn" id="newProj" hidden style="margin-top:6px">+ New project</button>
   </nav>
-  <main class="main">
+  <section class="home" id="homeView" hidden></section>
+  <main class="main" id="projMain">
     <select class="f railsel" id="projSel" aria-label="Project"></select>
     <div id="status" class="banner" hidden></div>
+    <div class="crumb pcrumb" id="pCrumb"></div>
     <div class="head">
       <div><h1 id="pName">Loading…</h1><p id="pDesc"></p></div>
       <div class="acts"><button class="btn acc" id="newVer" hidden>Upload new version</button></div>
@@ -37,7 +49,7 @@
     </div>
     <div class="stage" id="stage"></div>
   </main>
-  <aside class="side">
+  <aside class="side" id="side">
     <div>
       <div class="row" style="justify-content:space-between;align-items:center"><h2 id="vTitle">Version notes</h2><span id="vPill"></span></div>
       <p class="meta" id="vMeta"></p>
@@ -85,9 +97,18 @@
   <h2>New project</h2><p class="meta">A project holds every version of one prototype.</p>
   <label class="l" for="pnName">Name</label><input type="text" id="pnName" required maxlength="80" placeholder="Checkout redesign">
   <label class="l" for="pnDesc">What it's for</label><input type="text" id="pnDesc" maxlength="300" placeholder="One-page checkout for returning customers">
+  <label class="l" for="pnSpace">Space</label><select class="f" id="pnSpace"></select>
   <label class="l" for="pnLinear">Linear team id (optional)</label><input type="text" id="pnLinear" maxlength="100" placeholder="Change requests become Linear issues">
   <label class="l" for="pnMonday">Monday board id (optional)</label><input type="text" id="pnMonday" maxlength="30" inputmode="numeric" placeholder="Change requests become Monday items">
   <div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok">Create project</button></div>
+</form></dialog>
+
+<dialog id="dSpace"><form method="dialog" id="fSpace" class="modal-body">
+  <h2 id="dsTitle">New space</h2><p class="meta">A space groups projects for a team, product area or client.</p>
+  <label class="l" for="snName">Name</label><input type="text" id="snName" required maxlength="60" placeholder="Commerce team">
+  <label class="l" for="snDesc">Description</label><input type="text" id="snDesc" maxlength="200" placeholder="Checkout, cart and payments">
+  <label class="l">Colour</label><div class="swatches" id="snColors"></div>
+  <div class="row" style="margin-top:18px"><button class="btn" value="delete" id="snDel" hidden formnovalidate>Delete space</button><span style="flex:1"></span><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok">Save space</button></div>
 </form></dialog>
 
 <dialog id="dVer"><form method="dialog" id="fVer" class="modal-body">

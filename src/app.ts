@@ -41,7 +41,7 @@ export function createApp(c: Config, db: Db, storage: Storage, notifier: Notifie
   app.use("/api", apiRoutes(c, db, storage, notifier));
   app.use(express.static(webDir, { index: false, maxAge: "5m" }));
   app.get("/cli/vibe.mjs", (_req, res) => res.type("text/javascript").sendFile(path.join(webDir, "../cli/vibe.mjs")));
-  app.get(["/", "/p/*", "/v/*", "/settings"], (_req, res) => res.sendFile(path.join(webDir, "index.html")));
+  app.get(["/", "/s/*", "/p/*", "/v/*", "/settings"], (_req, res) => res.sendFile(path.join(webDir, "index.html")));
   app.use((_req, res) => res.status(404).json({ error: "Not found" }));
   return app;
 }

@@ -40,16 +40,61 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
 
   r.get("/me", (req, res) => res.json(req.user));
 
+  const withThumb = (rows: any[]) => rows.map((p) => ({ ...p, thumb_url: p.latest_id ? previewBase(c, p.latest_id) + p.latest_entry.split("/").map(encodeURIComponent).join("/") : null }));
+
+  async function spaceBySlug(ref: string) {
+    const q = await db.query(`SELECT * FROM spaces WHERE ${isUuid(ref) ? "id" : "slug"}=$1`, [ref]);
+    return q.rows[0] ?? null;
+  }
+  const COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour.");
+
+  r.get("/spaces", wrap(async (req, res) => {
+    const q = await db.query(
+      `SELECT s.id, s.slug, s.name, s.description, s.color,
+         count(p.id) FILTER (WHERE $1 OR EXISTS (SELECT 1 FROM versions v WHERE v.project_id=p.id AND v.status<>'draft'))::int AS project_count,
+         max(p.updated_at) AS updated_at
+       FROM spaces s LEFT JOIN projects p ON p.space_id=s.id GROUP BY s.id ORDER BY s.name`, [canSeeDrafts(req)]);
+    res.json(q.rows);
+  }));
+
+  r.post("/spaces", requireRole("designer"), wrap(async (req, res) => {
+    const b = z.object({ name: z.string().trim().min(1).max(60), description: z.string().trim().max(200).default(""), color: COLOR.default("#2f6fde") }).parse(req.body);
+    let slug = slugify(b.name);
+    if (slug === "unsorted" || (await db.query("SELECT 1 FROM spaces WHERE slug=$1", [slug])).rowCount) slug += "-" + Math.random().toString(36).slice(2, 6);
+    const q = await db.query("INSERT INTO spaces(slug, name, description, color, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING *", [slug, b.name, b.description, b.color, req.user!.id]);
+    audit(req, "space.create", q.rows[0].id);
+    res.status(201).json(q.rows[0]);
+  }));
+
+  r.patch("/spaces/:id", requireRole("designer"), wrap(async (req, res) => {
+    const sp = await spaceBySlug(req.params.id);
+    if (!sp) return res.status(404).json({ error: "Space not found." });
+    const b = z.object({ name: z.string().trim().min(1).max(60).optional(), description: z.string().trim().max(200).optional(), color: COLOR.optional() }).parse(req.body);
+    const q = await db.query("UPDATE spaces SET name=COALESCE($2,name), description=COALESCE($3,description), color=COALESCE($4,color) WHERE id=$1 RETURNING *",
+      [sp.id, b.name ?? null, b.description ?? null, b.color ?? null]);
+    res.json(q.rows[0]);
+  }));
+
+  r.delete("/spaces/:id", requireRole("designer"), wrap(async (req, res) => {
+    const sp = await spaceBySlug(req.params.id);
+    if (!sp) return res.status(404).json({ error: "Space not found." });
+    if ((await db.query("SELECT 1 FROM projects WHERE space_id=$1 LIMIT 1", [sp.id])).rowCount) return res.status(409).json({ error: "Move or delete this space's projects first." });
+    await db.query("DELETE FROM spaces WHERE id=$1", [sp.id]);
+    audit(req, "space.delete", sp.id);
+    res.json({ ok: true });
+  }));
+
   r.get("/projects", wrap(async (req, res) => {
     const drafts = canSeeDrafts(req);
     const q = await db.query(
-      `SELECT p.id, p.slug, p.name, p.description, p.updated_at,
-         lv.number AS latest_number, lv.status AS latest_status, lv.id AS latest_id,
+      `SELECT p.id, p.slug, p.name, p.description, p.updated_at, p.space_id,
+         lv.number AS latest_number, lv.status AS latest_status, lv.id AS latest_id, lv.entry AS latest_entry,
+         (SELECT count(*)::int FROM comments c WHERE c.version_id=lv.id AND c.parent_id IS NULL AND c.resolved_at IS NULL AND c.kind<>'approve') AS open_count,
          (SELECT count(*)::int FROM versions v WHERE v.project_id=p.id AND ($1 OR v.status<>'draft')) AS version_count
        FROM projects p
-       LEFT JOIN LATERAL (SELECT id, number, status FROM versions v WHERE v.project_id=p.id AND ($1 OR v.status<>'draft') ORDER BY number DESC LIMIT 1) lv ON true
+       LEFT JOIN LATERAL (SELECT id, number, status, entry FROM versions v WHERE v.project_id=p.id AND ($1 OR v.status<>'draft') ORDER BY number DESC LIMIT 1) lv ON true
        ORDER BY p.updated_at DESC`, [drafts]);
-    res.json(drafts ? q.rows : q.rows.filter((p) => p.version_count > 0));
+    res.json(withThumb(drafts ? q.rows : q.rows.filter((p) => p.version_count > 0)));
   }));
 
   const projectBody = z.object({
@@ -57,15 +102,17 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     description: z.string().trim().max(300).default(""),
     linear_team_id: z.string().trim().max(100).optional(),
     monday_board_id: z.string().trim().regex(/^\d*$/, "Monday board ids are numbers").max(30).optional(),
+    space_id: z.string().uuid().nullable().optional(),
   });
 
   r.post("/projects", requireRole("designer"), wrap(async (req, res) => {
     const b = projectBody.parse(req.body);
     let slug = slugify(b.name);
     if ((await db.query("SELECT 1 FROM projects WHERE slug=$1", [slug])).rowCount) slug += "-" + Math.random().toString(36).slice(2, 6);
+    if (b.space_id && !(await spaceBySlug(b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
     const q = await db.query(
-      "INSERT INTO projects(slug, name, description, linear_team_id, monday_board_id, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *",
-      [slug, b.name, b.description, b.linear_team_id || null, b.monday_board_id || null, req.user!.id]);
+      "INSERT INTO projects(slug, name, description, linear_team_id, monday_board_id, space_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
+      [slug, b.name, b.description, b.linear_team_id || null, b.monday_board_id || null, b.space_id ?? null, req.user!.id]);
     audit(req, "project.create", q.rows[0].id);
     res.status(201).json(q.rows[0]);
   }));
@@ -74,10 +121,12 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const p = await project(req.params.id);
     if (!p) return res.status(404).json({ error: "Project not found." });
     const b = projectBody.partial().parse(req.body);
+    if (b.space_id && !(await spaceBySlug(b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
     const q = await db.query(
       `UPDATE projects SET name=COALESCE($2,name), description=COALESCE($3,description),
-         linear_team_id=COALESCE($4,linear_team_id), monday_board_id=COALESCE($5,monday_board_id), updated_at=now() WHERE id=$1 RETURNING *`,
-      [p.id, b.name ?? null, b.description ?? null, b.linear_team_id ?? null, b.monday_board_id ?? null]);
+         linear_team_id=COALESCE($4,linear_team_id), monday_board_id=COALESCE($5,monday_board_id),
+         space_id=CASE WHEN $6 THEN $7::uuid ELSE space_id END, updated_at=now() WHERE id=$1 RETURNING *`,
+      [p.id, b.name ?? null, b.description ?? null, b.linear_team_id ?? null, b.monday_board_id ?? null, b.space_id !== undefined, b.space_id ?? null]);
     res.json(q.rows[0]);
   }));
 

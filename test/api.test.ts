@@ -121,6 +121,22 @@ describe("designer flow", () => {
     await request(app).get("/api/me").set("authorization", "Bearer vr_wrong").expect(401);
   });
 
+  it("organises projects into spaces", async () => {
+    const sp = (await designer.post("/api/spaces").set(H).send({ name: "Commerce team", description: "Checkout", color: "#2f7a4a" }).expect(201)).body;
+    await designer.post("/api/spaces").set(H).send({ name: "Bad", color: "red" }).expect(400);
+    await reviewer.post("/api/spaces").set(H).send({ name: "Nope" }).expect(403);
+    await designer.patch(`/api/projects/${projectSlug}`).set(H).send({ space_id: sp.id }).expect(200);
+    const spaces = (await reviewer.get("/api/spaces").expect(200)).body;
+    expect(spaces.find((x: any) => x.id === sp.id).project_count).toBe(1);
+    const projects = (await reviewer.get("/api/projects").expect(200)).body;
+    const p = projects.find((x: any) => x.slug === projectSlug);
+    expect(p.space_id).toBe(sp.id);
+    expect(p.thumb_url).toMatch(/^http:\/\/preview\.test\/v\/.+\/index\.html$/);
+    await designer.delete(`/api/spaces/${sp.id}`).set(H).expect(409);
+    await designer.patch(`/api/projects/${projectSlug}`).set(H).send({ space_id: null }).expect(200);
+    await designer.delete(`/api/spaces/${sp.slug}`).set(H).expect(200);
+  });
+
   it("explains a missing HTML file", async () => {
     const r = await designer.post(`/api/projects/${projectSlug}/versions`).set(H).field("what", "x").attach("files", Buffer.from("a{}"), { filepath: "a.css" }).expect(400);
     expect(r.body.error).toMatch(/No HTML file/);
