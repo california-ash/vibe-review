@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "description": "Self-hosted review service for vibe-coded prototypes: push, version, pin comments, hand off.",
+  "license": "AGPL-3.0-only",
+  "author": "Ashley Cunningham",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/california-ash/vibe-review.git"
+  },
   "type": "module",
   "bin": {
     "vibe": "cli/vibe.mjs"
