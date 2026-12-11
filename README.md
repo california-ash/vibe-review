@@ -1,16 +1,30 @@
 # Vibe Review
 
-A self-hosted place where designers push vibe-coded prototypes (from Claude, Kiro, Figma Make or anything that outputs HTML), keep every version with notes on what changed and why, and share a company-only link with business leads for review.
+**A self-hosted review space for vibe-coded prototypes.** Designers push HTML prototypes from Claude, Kiro, Figma Make or any tool that outputs HTML. Every version keeps a note on what changed and why, and business leads review it through a company-only link with pinned comments.
 
 IT installs it once. After that, designers push without asking anyone for repo access, and prototypes never leave your cloud.
+
+[Demo](#demo) · [Why it exists](#the-problem) · [Features](#features) · [Self-host it](#self-host-it) · [License](#license)
 
 ## Demo
 
 [![Vibe Review walkthrough: home, spaces, versions, pinned feedback and sharing](docs/media/demo-poster.png)](docs/media/demo.mp4)
 
-A 3.5-minute walkthrough of the reference prototype: the home screen and spaces, a project's version history, comparing versions, pinned feedback and change requests, and sharing. [Watch the video](docs/media/demo.mp4).
+A 3.5-minute walkthrough: the home screen and spaces, a project's version history, comparing versions, pinned feedback and change requests, and sharing. [Watch the video](docs/media/demo.mp4).
 
-## What it does
+## The problem
+
+Product designers now build clickable prototypes with AI tools. The result is usually a folder of HTML and CSS on their laptop. Then the friction starts:
+
+- **Sharing is awkward.** Public hosting is off limits for unreleased work, and getting a repo or a deploy pipeline means a ticket to dev or IT.
+- **Feedback is scattered.** Leads reply in chat, email and meetings, about "the second screen" or "the button at the top".
+- **History gets lost.** `checkout-v3-final-2.html` doesn't say what changed, when, or why.
+
+Design tools solved this for static mocks years ago with clickable previews, pinned comments and versions. Vibe Review brings that review workflow to prototypes that are real code, and runs it inside your own company.
+
+More on the thinking behind it in the [case study](docs/case-study.md).
+
+## Features
 
 - **Push from anywhere.** Upload in the browser (files or a whole folder) or run `vibe push ./dist --project checkout --what "..."` from Kiro, Claude Code or a terminal.
 - **Clickable, multi-screen prototypes.** Every HTML page becomes a screen, and links between them work. Build output folders (`dist`, `build`) are detected.
@@ -30,9 +44,15 @@ A 3.5-minute walkthrough of the reference prototype: the home screen and spaces,
 - The app sends a strict CSP, uses `SameSite=Lax` HTTP-only cookies, and requires an app header on cookie-authenticated writes.
 - CLI tokens are stored hashed and can be revoked by their owner.
 
-## Run it locally
+## Self-host it
+
+Vibe Review is a Node 20 / TypeScript app with Postgres and either local disk or Azure Blob storage. It ships as one Docker image that runs twice: once as the app and once as the sandboxed preview origin.
+
+### Try it locally
 
 ```bash
+git clone https://github.com/california-ash/vibe-review.git
+cd vibe-review
 docker compose up --build
 # open http://localhost:8080 and use the dev sign-in
 ```
@@ -45,7 +65,16 @@ cp .env.example .env   # set DEV_AUTH=true, DATABASE_URL, APP_URL=http://localho
 npm run dev
 ```
 
-## Push from your computer
+### Deploy for your company
+
+1. Pick two hostnames, one for the app and one for previews (for example `review.contoso.com` and `review-preview.contoso.com`). They must differ.
+2. Register an app in Microsoft Entra ID and create a "designers" security group.
+3. Deploy with the Bicep template in `infra/azure/`, or run the image on any container host with `SERVE=app` and `SERVE=preview` behind the two hostnames.
+4. Optionally add a Teams webhook, a Linear API key or a monday.com token.
+
+The step-by-step guide is in [docs/azure-setup.md](docs/azure-setup.md), and every setting is listed in [.env.example](.env.example).
+
+### Push from your computer
 
 In the app, open **Push from your computer** to create a token, then:
 
@@ -55,10 +84,6 @@ node vibe.mjs login https://review.contoso.com --token vr_...
 node vibe.mjs push ./my-prototype --project checkout-redesign --what "Moved express pay up" --why "Leads asked" --source Kiro
 ```
 
-## Deploy
-
-See [docs/azure-setup.md](docs/azure-setup.md). The image is plain Docker, so other clouds work too: run it twice with `SERVE=app` and `SERVE=preview` behind two hostnames.
-
 ## Develop
 
 ```bash
@@ -67,3 +92,13 @@ npm run typecheck
 ```
 
 Code map: `src/api.ts` (REST API), `src/preview.ts` + `src/runtime.ts` (sandboxed previews and the pin runtime), `src/bundle.ts` (upload handling), `src/auth.ts` (Entra sign-in, roles, tokens), `src/notify.ts` (Teams, Linear, monday), `web/` (front end, no build step), `cli/vibe.mjs` (push CLI).
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first: contributors sign a short [CLA](CLA.md) so the project can stay dual licensed.
+
+## License
+
+Vibe Review is free and open source under the [GNU AGPL-3.0](LICENSE). You can self-host it, fork it and change it for your company at no cost. If you offer a modified version to others over a network, the AGPL requires you to share your source.
+
+A [commercial license](COMMERCIAL-LICENSE.md) is available if you want to build it into a proprietary product or hosted service, or want support.
+
+Copyright (C) 2026 Ashley Cunningham.
