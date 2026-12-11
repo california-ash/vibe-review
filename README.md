@@ -65,11 +65,15 @@ cp .env.example .env   # set DEV_AUTH=true, DATABASE_URL, APP_URL=http://localho
 npm run dev
 ```
 
+### Host it yourself as a freelancer or studio
+
+Run it on Render with Google sign-in and your own domain, and share with clients by email. No Microsoft or Azure account needed. Follow [docs/render-setup.md](docs/render-setup.md).
+
 ### Deploy for your company
 
 1. Pick two hostnames, one for the app and one for previews (for example `review.contoso.com` and `review-preview.contoso.com`). They must differ.
 2. Register an app in Microsoft Entra ID and create a "designers" security group.
-3. Deploy with the Bicep template in `infra/azure/`, or run the image on any container host with `SERVE=app` and `SERVE=preview` behind the two hostnames.
+3. Deploy with the Bicep template in `infra/azure/` (the `deploy-azure` GitHub Actions workflow does it on every merge), or run the image on any container host with `SERVE=app` and `SERVE=preview` behind the two hostnames.
 4. Optionally add a Teams webhook, a Linear API key or a monday.com token.
 
 The step-by-step guide is in [docs/azure-setup.md](docs/azure-setup.md), and every setting is listed in [.env.example](.env.example).
@@ -91,7 +95,7 @@ npm test          # needs Postgres; set TEST_DATABASE_URL
 npm run typecheck
 ```
 
-Code map: `src/api.ts` (REST API), `src/preview.ts` + `src/runtime.ts` (sandboxed previews and the pin runtime), `src/bundle.ts` (upload handling), `src/auth.ts` (Entra sign-in, roles, tokens), `src/notify.ts` (Teams, Linear, monday), `web/` (front end, no build step), `cli/vibe.mjs` (push CLI).
+Code map: `src/api.ts` (REST API), `src/preview.ts` + `src/runtime.ts` (sandboxed previews and the pin runtime), `src/bundle.ts` (upload handling), `src/auth.ts` (Entra or Google sign-in, roles, tokens), `src/notify.ts` (Teams, Linear, monday), `web/` (front end, no build step), `cli/vibe.mjs` (push CLI).
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first: contributors sign a short [CLA](CLA.md) so the project can stay dual licensed.
 

@@ -1,0 +1,114 @@
+# Deploys Vibe Review to Azure: builds the image, pushes it to the private registry,
+# then updates the Container Apps, Postgres and storage from infra/azure/*.bicep.
+#
+# Runs after CI passes on main, or by hand (Actions > deploy-azure > Run workflow).
+# Does nothing until the repository settings below exist (see docs/azure-setup.md).
+#
+# Repository variables:  AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_RESOURCE_GROUP,
+#                        ENTRA_CLIENT_ID, DESIGNER_GROUP_IDS, ADMIN_GROUP_IDS (optional),
+#                        APP_URL and PREVIEW_URL (optional, custom domains), VR_NAME (optional prefix)
+# Repository secrets:    ENTRA_CLIENT_SECRET, POSTGRES_ADMIN_PASSWORD, SESSION_SECRET, PREVIEW_SIGNING_SECRET,
+#                        TEAMS_WEBHOOK_URL, LINEAR_API_KEY, MONDAY_API_TOKEN (last three optional)
+name: deploy-azure
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+concurrency: { group: deploy-azure, cancel-in-progress: false }
+
+jobs:
+  deploy:
+    if: >-
+      vars.AZURE_CLIENT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: production
+    permissions: { id-token: write, contents: read }
+    env:
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      NAME: ${{ vars.VR_NAME || 'vibereview' }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.SHA }}" }
+
+      - name: Sign in to Azure (no stored password, uses GitHub's identity)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Create or update the container registry
+        id: registry
+        run: |
+          out=$(az deployment group create -g "$RG" -n vibe-review-registry -f infra/azure/registry.bicep \
+            -p name="$NAME" --query properties.outputs -o json)
+          echo "name=$(jq -r .registryName.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -r .loginServer.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "identity=$(jq -r .pullIdentityId.value <<<"$out")" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the image
+        run: |
+          az acr login -n "${{ steps.registry.outputs.name }}"
+          image="${{ steps.registry.outputs.server }}/vibe-review:${SHA::12}"
+          docker build -t "$image" .
+          docker push "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Deploy the app, preview sandbox, database and storage
+        id: deploy
+        env:
+          ENTRA_CLIENT_SECRET: ${{ secrets.ENTRA_CLIENT_SECRET }}
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          PREVIEW_SIGNING_SECRET: ${{ secrets.PREVIEW_SIGNING_SECRET }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          MONDAY_API_TOKEN: ${{ secrets.MONDAY_API_TOKEN }}
+        run: |
+          # Parameters go through a file so secrets never appear on a command line.
+          jq -n \
+            --arg name "$NAME" --arg image "$IMAGE" \
+            --arg registryServer "${{ steps.registry.outputs.server }}" \
+            --arg registryIdentityId "${{ steps.registry.outputs.identity }}" \
+            --arg appUrl "${{ vars.APP_URL }}" --arg previewUrl "${{ vars.PREVIEW_URL }}" \
+            --arg entraTenantId "${{ vars.AZURE_TENANT_ID }}" --arg entraClientId "${{ vars.ENTRA_CLIENT_ID }}" \
+            --arg designerGroupIds "${{ vars.DESIGNER_GROUP_IDS }}" --arg adminGroupIds "${{ vars.ADMIN_GROUP_IDS }}" \
+            --arg entraClientSecret "$ENTRA_CLIENT_SECRET" --arg postgresAdminPassword "$POSTGRES_ADMIN_PASSWORD" \
+            --arg sessionSecret "$SESSION_SECRET" --arg previewSigningSecret "$PREVIEW_SIGNING_SECRET" \
+            --arg teamsWebhookUrl "$TEAMS_WEBHOOK_URL" --arg linearApiKey "$LINEAR_API_KEY" --arg mondayApiToken "$MONDAY_API_TOKEN" \
+            '{ "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+               contentVersion: "1.0.0.0",
+               parameters: ($ARGS.named | with_entries(.value = { value: .value })) }' > "$RUNNER_TEMP/params.json"
+          out=$(az deployment group create -g "$RG" -n vibe-review -f infra/azure/main.bicep \
+            -p @"$RUNNER_TEMP/params.json" --query properties.outputs -o json)
+          rm -f "$RUNNER_TEMP/params.json"
+          echo "app=$(jq -r .appUrl.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "preview=$(jq -r .previewUrl.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "redirect=$(jq -r .signInRedirectUri.value <<<"$out")" >> "$GITHUB_OUTPUT"
+
+      - name: Check the app is up
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "${{ steps.deploy.outputs.app }}/healthz" && exit 0
+            sleep 10
+          done
+          echo "The app did not answer /healthz after 5 minutes. See Container App > Log stream in the Azure portal." && exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Vibe Review is deployed"
+            echo ""
+            echo "- App: ${{ steps.deploy.outputs.app }}"
+            echo "- Preview sandbox: ${{ steps.deploy.outputs.preview }}"
+            echo "- Image: \`$IMAGE\`"
+            echo ""
+            echo "Add this sign-in redirect URI to the Entra app registration: \`${{ steps.deploy.outputs.redirect }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

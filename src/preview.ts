@@ -36,6 +36,8 @@ export function previewApp(c: Config, db: Db, storage: Storage): Express {
   const appOrigin = new URL(c.APP_URL).origin;
   const runtime = reviewRuntime(appOrigin);
 
+  app.get("/healthz", (_req, res) => res.json({ ok: true }));
+
   app.get("/__vr/runtime.js", (_req, res) => {
     res.type("application/javascript").set("Cache-Control", "public, max-age=300").send(runtime);
   });
