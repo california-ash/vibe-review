@@ -33,6 +33,8 @@ More on the thinking behind it in the [case study](docs/case-study.md).
 - **Pinned comments.** Reviewers drop numbered pins on any spot of a screen, reply, resolve, request changes or approve. "All screens" gives a thumbnail overview with open pins.
 - **Company-only access.** Microsoft Entra ID sign-in. A designer group can create projects; each project's owner and invited collaborators can upload to it; everyone else in the tenant can review. Drafts are hidden from reviewers.
 - **Invite collaborators.** A project's owner invites other designers by work email. Collaborators can upload versions, change status and invite others; people invited before their first sign-in join automatically when they sign in. Inviting someone from outside the designer group gives them upload rights on that project only, with no IT ticket.
+- **Two modes, one codebase.** Company mode: everyone in the company directory reviews every shared project. Freelancer mode (`WORKSPACE_MODE=freelancer`): each client gets a private space; you invite client contacts by email, and they only ever see their own space.
+- **Sign in without an account.** With `EMAIL_SIGNIN=true`, invited people can sign in with a one-time link sent to their email, alongside Google or Microsoft sign-in.
 - **Spaces and a home screen.** Organise projects by team, product area or client. Home shows every space and the recently updated projects with live thumbnails.
 - **Calm look, light and dark.** A quiet workspace style with a System, Light and Dark switch.
 - **Installs as a Mac app.** The app is installable (Safari: File > Add to Dock; Chrome or Edge: Install), so it opens in its own window with its own icon.
@@ -43,6 +45,8 @@ More on the thinking behind it in the [case study](docs/case-study.md).
 - Prototypes are served from a separate origin with signed, expiring URLs and a CSP `sandbox` header, so uploaded code runs with an opaque origin and can't read the app's cookies or call its API.
 - The app sends a strict CSP, uses `SameSite=Lax` HTTP-only cookies, and requires an app header on cookie-authenticated writes.
 - CLI tokens are stored hashed and can be revoked by their owner.
+- Email sign-in links are single-use, expire after 15 minutes, are stored hashed, and only go to invited or listed addresses (the form gives the same answer either way). Opening a link shows a Continue button, so mail scanners that open links can't use them up.
+- In freelancer mode, a client asking for another client's project, version or comment gets "not found".
 
 ## Self-host it
 
@@ -67,7 +71,7 @@ npm run dev
 
 ### Host it yourself as a freelancer or studio
 
-Run it on Render with Google sign-in and your own domain, and share with clients by email. No Microsoft or Azure account needed. Follow [docs/render-setup.md](docs/render-setup.md).
+Run it on Render with your own domain, a private space per client, and sign-in by Google or by an emailed link. No Microsoft or Azure account needed. Follow [docs/render-setup.md](docs/render-setup.md).
 
 ### Deploy for your company
 

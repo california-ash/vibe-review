@@ -5,6 +5,7 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import type { Storage } from "./storage.js";
 import type { Notifier } from "./notify.js";
+import type { Mailer } from "./mail.js";
 import { buildBundle, BundleError } from "./bundle.js";
 import { requireRole, newApiToken } from "./auth.js";
 import { previewBase } from "./preview.js";
@@ -14,19 +15,37 @@ const wrap = (h: H) => (req: Request, res: Response, next: NextFunction) => h(re
 const isUuid = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "project";
 const httpsUrl = z.string().trim().max(500).refine((u) => u === "" || /^https:\/\//.test(u), "Links must start with https://").optional();
+const INVITE_EMAIL = z.string().trim().toLowerCase().max(200).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter an email address.");
 const canSeeDrafts = (req: Request) => req.user!.role !== "reviewer";
 
-export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifier) {
+export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifier, mailer: Mailer) {
   const r = express.Router();
+  const freelancer = c.WORKSPACE_MODE === "freelancer";
+  /**
+   * Who sees what. Company mode: everyone who can sign in sees every shared project.
+   * Freelancer mode: designers and admins (your studio) see everything; reviewers (clients) only see projects
+   * in spaces they were invited to, plus projects they own or collaborate on.
+   */
+  const seesAll = (req: Request) => !freelancer || req.user!.role !== "reviewer";
+  // SQL test for "user $uid can see project p" when they don't see everything. Needs p.* in scope.
+  const CLIENT_SEES = (uid: string) => `(p.created_by=${uid}
+    OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=${uid})
+    OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=p.space_id AND sm.user_id=${uid}))`;
+  async function canView(req: Request, p: { id: string }) {
+    if (seesAll(req)) return true;
+    return !!(await db.query(`SELECT 1 FROM projects p WHERE p.id=$1 AND ${CLIENT_SEES("$2")}`, [p.id, req.user!.id])).rowCount;
+  }
   r.use(express.json({ limit: "200kb" }));
   r.use((req, res, next) => (req.user ? next() : res.status(401).json({ error: "Sign in first.", login: "/auth/login" })));
 
   const audit = (req: Request, action: string, target?: string) =>
     db.query("INSERT INTO audit_log(user_id, action, target) VALUES ($1,$2,$3)", [req.user!.id, action, target ?? null]).catch(() => {});
 
-  async function project(ref: string) {
+  /** The project, or null if it doesn't exist or this person can't see it (both answer "not found"). */
+  async function project(req: Request, ref: string) {
     const q = await db.query(`SELECT * FROM projects WHERE ${isUuid(ref) ? "id" : "slug"}=$1`, [ref]);
-    return q.rows[0] ?? null;
+    const p = q.rows[0];
+    return p && (await canView(req, p)) ? p : null;
   }
   async function version(req: Request, id: string) {
     if (!isUuid(id)) return null;
@@ -34,7 +53,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
       `SELECT v.*, p.name AS project_name, p.slug AS project_slug, p.linear_team_id, p.monday_board_id, p.created_by AS project_owner, u.name AS author_name
        FROM versions v JOIN projects p ON p.id=v.project_id LEFT JOIN users u ON u.id=v.author WHERE v.id=$1`, [id]);
     const v = q.rows[0];
-    if (!v) return null;
+    if (!v || !(await canView(req, { id: v.project_id }))) return null;
     if (v.status === "draft" && !canSeeDrafts(req) && !(await canEdit(req, { id: v.project_id, created_by: v.project_owner }))) return null;
     return v;
   }
@@ -47,7 +66,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }
   const NO_EDIT = { error: "Only this project's owner and collaborators can do this. Ask them to invite you." };
 
-  r.get("/me", (req, res) => res.json(req.user));
+  r.get("/me", (req, res) => res.json({ ...req.user, mode: c.WORKSPACE_MODE }));
 
   const withThumb = (rows: any[]) => rows.map((p) => ({ ...p, thumb_url: p.latest_id ? previewBase(c, p.latest_id) + p.latest_entry.split("/").map(encodeURIComponent).join("/") : null }));
 
@@ -55,14 +74,27 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const q = await db.query(`SELECT * FROM spaces WHERE ${isUuid(ref) ? "id" : "slug"}=$1`, [ref]);
     return q.rows[0] ?? null;
   }
+  /** A space this person can see: their studio sees all; a client sees spaces they're in or that hold a project shared with them. */
+  async function visibleSpace(req: Request, ref: string) {
+    const sp = await spaceBySlug(ref);
+    if (!sp || seesAll(req)) return sp;
+    const uid = req.user!.id;
+    const ok = await db.query(
+      `SELECT 1 FROM space_members WHERE space_id=$1 AND user_id=$2
+       UNION ALL SELECT 1 FROM projects p WHERE p.space_id=$1 AND ${CLIENT_SEES("$2")} LIMIT 1`, [sp.id, uid]);
+    return ok.rowCount ? sp : null;
+  }
   const COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour.");
 
   r.get("/spaces", wrap(async (req, res) => {
     const q = await db.query(
       `SELECT s.id, s.slug, s.name, s.description, s.color,
          count(p.id) FILTER (WHERE $1 OR EXISTS (SELECT 1 FROM versions v WHERE v.project_id=p.id AND v.status<>'draft'))::int AS project_count,
-         max(p.updated_at) AS updated_at
-       FROM spaces s LEFT JOIN projects p ON p.space_id=s.id GROUP BY s.id ORDER BY s.name`, [canSeeDrafts(req)]);
+         max(p.updated_at) AS updated_at,
+         (SELECT count(*)::int FROM space_members sm WHERE sm.space_id=s.id) AS member_count
+       FROM spaces s LEFT JOIN projects p ON p.space_id=s.id AND ($2 OR ${CLIENT_SEES("$3")})
+       WHERE $2 OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3) OR p.id IS NOT NULL
+       GROUP BY s.id ORDER BY s.name`, [canSeeDrafts(req), seesAll(req), req.user!.id]);
     res.json(q.rows);
   }));
 
@@ -93,6 +125,57 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     res.json({ ok: true });
   }));
 
+  // ---------- space people (clients) ----------
+  // Designers and admins invite people to a space by email. In freelancer mode that's how a client gets access:
+  // they see every project in the space and can comment, and nothing else.
+  const listSpaceMembers = async (spaceId: string) => (await db.query(
+    `SELECT m.id, m.user_id, COALESCE(u.name, m.email) AS name, COALESCE(u.email, m.email) AS email, m.user_id IS NULL AS pending,
+       u.role, ib.name AS invited_by_name, m.created_at
+     FROM space_members m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN users ib ON ib.id=m.invited_by
+     WHERE m.space_id=$1 ORDER BY m.created_at`, [spaceId])).rows;
+
+  r.get("/spaces/:id/members", wrap(async (req, res) => {
+    const sp = await visibleSpace(req, req.params.id);
+    if (!sp) return res.status(404).json({ error: "Space not found." });
+    res.json({ members: await listSpaceMembers(sp.id), can_edit: req.user!.role !== "reviewer", email_enabled: mailer.enabled });
+  }));
+
+  r.post("/spaces/:id/members", requireRole("designer"), wrap(async (req, res) => {
+    const sp = await spaceBySlug(req.params.id);
+    if (!sp) return res.status(404).json({ error: "Space not found." });
+    const email = INVITE_EMAIL.parse(req.body?.email);
+    const u = (await db.query("SELECT id, name FROM users WHERE lower(email)=$1 ORDER BY last_seen_at DESC NULLS LAST LIMIT 1", [email])).rows[0];
+    const q = u
+      ? await db.query("INSERT INTO space_members(space_id, user_id, invited_by) VALUES ($1,$2,$3) ON CONFLICT (space_id, user_id) WHERE user_id IS NOT NULL DO NOTHING RETURNING id", [sp.id, u.id, req.user!.id])
+      : await db.query("INSERT INTO space_members(space_id, email, invited_by) VALUES ($1,$2,$3) ON CONFLICT (space_id, email) WHERE email IS NOT NULL DO NOTHING RETURNING id", [sp.id, email, req.user!.id]);
+    if (!q.rowCount) return res.status(409).json({ error: "They're already in this space." });
+    audit(req, "space.invite", sp.id);
+    const link = `${c.APP_URL}/s/${sp.slug}`;
+    let emailed = false;
+    if (mailer.enabled && req.body?.send_email !== false) {
+      try {
+        await mailer.send({
+          to: email, subject: `${req.user!.name} shared ${sp.name} with you`,
+          text: `${req.user!.name} invited you to review prototypes in ${sp.name} on ${c.APP_NAME}.\n\nYou can click through each design, pin comments on the spot you mean, and approve or ask for changes. Sign in with this email address; no password is needed.`,
+          button: { label: `Open ${sp.name}`, url: link },
+        });
+        emailed = true;
+      } catch (e) { console.error(e); }
+    }
+    res.status(201).json({ id: q.rows[0].id, name: u ? u.name : email, email, pending: !u, link, emailed });
+  }));
+
+  r.delete("/spaces/:id/members/:mid", wrap(async (req, res) => {
+    const sp = await visibleSpace(req, req.params.id);
+    if (!sp) return res.status(404).json({ error: "Space not found." });
+    const m = (await db.query("SELECT id, user_id FROM space_members WHERE id=$1 AND space_id=$2", [isUuid(req.params.mid) ? req.params.mid : null, sp.id])).rows[0];
+    if (!m) return res.status(404).json({ error: "Person not found." });
+    if (m.user_id !== req.user!.id && req.user!.role === "reviewer") return res.status(403).json({ error: "Only designers can remove people." });
+    await db.query("DELETE FROM space_members WHERE id=$1", [m.id]);
+    audit(req, "space.uninvite", sp.id);
+    res.json({ ok: true });
+  }));
+
   r.get("/projects", wrap(async (req, res) => {
     const drafts = canSeeDrafts(req);
     const q = await db.query(
@@ -103,7 +186,8 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
        FROM projects p
        CROSS JOIN LATERAL (SELECT ($3 OR p.created_by=$2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=$2)) AS can_edit) e
        LEFT JOIN LATERAL (SELECT id, number, status, entry FROM versions v WHERE v.project_id=p.id AND ($1 OR e.can_edit OR v.status<>'draft') ORDER BY number DESC LIMIT 1) lv ON true
-       ORDER BY p.updated_at DESC`, [drafts, req.user!.id, req.user!.role === "admin"]);
+       WHERE $4 OR ${CLIENT_SEES("$2")}
+       ORDER BY p.updated_at DESC`, [drafts, req.user!.id, req.user!.role === "admin", seesAll(req)]);
     res.json(withThumb(drafts ? q.rows : q.rows.filter((p) => p.version_count > 0 || p.can_edit)));
   }));
 
@@ -119,7 +203,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const b = projectBody.parse(req.body);
     let slug = slugify(b.name);
     if ((await db.query("SELECT 1 FROM projects WHERE slug=$1", [slug])).rowCount) slug += "-" + Math.random().toString(36).slice(2, 6);
-    if (b.space_id && !(await spaceBySlug(b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
+    if (b.space_id && !(await visibleSpace(req, b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
     const q = await db.query(
       "INSERT INTO projects(slug, name, description, linear_team_id, monday_board_id, space_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
       [slug, b.name, b.description, b.linear_team_id || null, b.monday_board_id || null, b.space_id ?? null, req.user!.id]);
@@ -128,11 +212,11 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }));
 
   r.patch("/projects/:id", wrap(async (req, res) => {
-    const p = await project(req.params.id);
+    const p = await project(req, req.params.id);
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
     const b = projectBody.partial().parse(req.body);
-    if (b.space_id && !(await spaceBySlug(b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
+    if (b.space_id && !(await visibleSpace(req, b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
     const q = await db.query(
       `UPDATE projects SET name=COALESCE($2,name), description=COALESCE($3,description),
          linear_team_id=COALESCE($4,linear_team_id), monday_board_id=COALESCE($5,monday_board_id),
@@ -142,7 +226,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }));
 
   r.get("/projects/:ref", wrap(async (req, res) => {
-    const p = await project(req.params.ref);
+    const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     const editable = await canEdit(req, p), drafts = canSeeDrafts(req) || editable;
     const vs = await db.query(
@@ -170,7 +254,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   });
 
   r.post("/projects/:ref/versions", upload.array("files"), wrap(async (req, res) => {
-    const p = await project(req.params.ref);
+    const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
     const b = versionBody.parse(req.body);
@@ -273,9 +357,9 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
 
   async function ownComment(req: Request) {
     if (!isUuid(req.params.id)) return null;
-    const q = await db.query("SELECT c.*, v.status FROM comments c JOIN versions v ON v.id=c.version_id WHERE c.id=$1", [req.params.id]);
+    const q = await db.query("SELECT c.*, v.status, v.project_id FROM comments c JOIN versions v ON v.id=c.version_id WHERE c.id=$1", [req.params.id]);
     const cm = q.rows[0];
-    if (!cm || (cm.status === "draft" && !canSeeDrafts(req))) return null;
+    if (!cm || (cm.status === "draft" && !canSeeDrafts(req)) || !(await canView(req, { id: cm.project_id }))) return null;
     return cm;
   }
 
@@ -297,10 +381,9 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }));
 
   // ---------- collaborators ----------
-  const EMAIL = z.string().trim().toLowerCase().max(200).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter a work email address.");
 
   r.get("/projects/:ref/members", wrap(async (req, res) => {
-    const p = await project(req.params.ref);
+    const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     const owner = p.created_by ? (await db.query("SELECT id, name, email FROM users WHERE id=$1", [p.created_by])).rows[0] ?? null : null;
     const m = await db.query(
@@ -312,10 +395,10 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }));
 
   r.post("/projects/:ref/members", wrap(async (req, res) => {
-    const p = await project(req.params.ref);
+    const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
-    const email = EMAIL.parse(req.body?.email);
+    const email = INVITE_EMAIL.parse(req.body?.email);
     const u = (await db.query("SELECT id, name FROM users WHERE lower(email)=$1 ORDER BY last_seen_at DESC NULLS LAST LIMIT 1", [email])).rows[0];
     if (u && u.id === p.created_by) return res.status(409).json({ error: `${u.name} owns this project already.` });
     const q = u
@@ -325,11 +408,22 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     audit(req, "project.invite", p.id);
     const link = `${c.APP_URL}/p/${p.slug}`;
     notifier.send({ kind: "invite", project: p, versionNumber: 0, author: req.user!.name, text: `${u ? u.name : email} can now upload versions to ${p.name}.`, link }).catch(() => {});
-    res.status(201).json({ id: q.rows[0].id, name: u ? u.name : email, email, pending: !u, link });
+    let emailed = false;
+    if (mailer.enabled) {
+      try {
+        await mailer.send({
+          to: email, subject: `${req.user!.name} added you to ${p.name}`,
+          text: `${req.user!.name} added you as a collaborator on ${p.name} in ${c.APP_NAME}. You can upload new versions, change their status and reply to feedback.`,
+          button: { label: `Open ${p.name}`, url: link },
+        });
+        emailed = true;
+      } catch (e) { console.error(e); }
+    }
+    res.status(201).json({ id: q.rows[0].id, name: u ? u.name : email, email, pending: !u, link, emailed });
   }));
 
   r.delete("/projects/:ref/members/:id", wrap(async (req, res) => {
-    const p = await project(req.params.ref);
+    const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     const m = (await db.query("SELECT id, user_id FROM project_members WHERE id=$1 AND project_id=$2", [isUuid(req.params.id) ? req.params.id : null, p.id])).rows[0];
     if (!m) return res.status(404).json({ error: "Collaborator not found." });

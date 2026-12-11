@@ -8,8 +8,21 @@
 envVarGroups:
   - name: vibe-review-settings
     envVars:
+      # Freelancer mode: one space per client; clients only see their own space.
+      - key: WORKSPACE_MODE
+        value: freelancer
       - key: AUTH_PROVIDER
         value: google
+      # Let invited clients sign in with a link emailed to them (no Google account needed).
+      # Switches on once RESEND_API_KEY and EMAIL_FROM below are filled in.
+      - key: EMAIL_SIGNIN
+        value: "true"
+      # From resend.com > API Keys (see docs/render-setup.md, step 4)
+      - key: RESEND_API_KEY
+        sync: false
+      # Who emails come from, on the domain you verified in Resend, e.g. Ash Studio <review@yourstudio.com>
+      - key: EMAIL_FROM
+        sync: false
       - key: STORAGE_DRIVER
         value: postgres
       # Your two addresses, e.g. https://review.yourstudio.com and https://preview.yourstudio.com
