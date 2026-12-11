@@ -21,7 +21,7 @@ If the AGPL doesn't work for you, a commercial license is available. It's the us
 
 To ask about a commercial license, contact:
 
-**[NAME]** · [EMAIL] · [WEBSITE]
+**Ashley Cunningham** · [hello@ashcunningham.com](mailto:hello@ashcunningham.com)
 
 ## Contributions
 
