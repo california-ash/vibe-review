@@ -57,7 +57,12 @@ node vibe.mjs push ./my-prototype --project checkout-redesign --what "Moved expr
 
 ## Deploy
 
-See [docs/azure-setup.md](docs/azure-setup.md). The image is plain Docker, so other clouds work too: run it twice with `SERVE=app` and `SERVE=preview` behind two hostnames.
+Two ways to run it, same code:
+
+- **Freelancer mode, on Render**: Google sign-in with an allow list, files stored in Postgres, your own domain. One blueprint, no cloud account to manage. See [docs/render-setup.md](docs/render-setup.md).
+- **Company mode, on Azure**: Microsoft Entra ID sign-in with group roles, Blob storage, deployed by a GitHub Actions workflow. See [docs/azure-setup.md](docs/azure-setup.md).
+
+The image is plain Docker, so other clouds work too: run it twice with `SERVE=app` and `SERVE=preview` behind two hostnames.
 
 ## Develop
 

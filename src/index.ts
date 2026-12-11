@@ -9,7 +9,7 @@ const c = loadConfig();
 const db = createDb(c.DATABASE_URL);
 const applied = await migrate(db);
 if (applied.length) console.log("migrations applied:", applied.join(", "));
-const storage = createStorage(c);
+const storage = createStorage(c, db);
 
 // SERVE=app|preview|both lets a host run the two origins as separate containers (as the Azure template does).
 const serve = process.env.SERVE ?? "both";

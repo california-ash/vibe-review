@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.js";
 import { createDb, migrate, type Db } from "../src/db.js";
-import { LocalStorage } from "../src/storage.js";
+import { LocalStorage, PostgresStorage } from "../src/storage.js";
 import { createApp } from "../src/app.js";
 import { previewApp } from "../src/preview.js";
 import { createNotifier, type FeedbackEvent } from "../src/notify.js";
@@ -26,7 +26,8 @@ beforeAll(async () => {
   await db.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   await migrate(db);
   const c = loadConfig({ DEV_AUTH: "true", DATABASE_URL: DB_URL, APP_URL: "http://app.test", PREVIEW_URL: "http://preview.test" } as any);
-  const storage = new LocalStorage(await mkdtemp(path.join(tmpdir(), "vr-")));
+  // Run the whole flow against database file storage (Render) or local disk.
+  const storage = process.env.TEST_STORAGE === "local" ? new LocalStorage(await mkdtemp(path.join(tmpdir(), "vr-"))) : new PostgresStorage(db);
   app = createApp(c, db, storage, { send: async (e) => { sent.push(e); return e.kind === "changes" ? { externalUrl: "https://linear.app/x/issue/ABC-1" } : {}; } });
   preview = previewApp(c, db, storage);
 });

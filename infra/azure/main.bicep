@@ -1,16 +1,21 @@
 // Vibe Review on Azure: two Container Apps (app + preview sandbox), PostgreSQL Flexible Server, private Blob storage.
-// Deploy: az deployment group create -g <rg> -f infra/azure/main.bicep -p @infra/azure/params.example.json
+// Normally deployed by .github/workflows/deploy-azure.yml after registry.bicep. Manual deploy:
+//   az deployment group create -g <rg> -f infra/azure/main.bicep -p @params.json
 targetScope = 'resourceGroup'
 
 @description('Short name used as a prefix for resources, e.g. vibereview')
 param name string = 'vibereview'
 param location string = resourceGroup().location
-@description('Container image, e.g. ghcr.io/your-org/vibe-review:0.1.0 or <acr>.azurecr.io/vibe-review:0.1.0')
+@description('Container image, e.g. <acr>.azurecr.io/vibe-review:<sha>')
 param image string
-@description('Public URL of the app, e.g. https://review.contoso.com (bind this custom domain after deploy)')
-param appUrl string
-@description('Public URL of the preview sandbox, a different hostname, e.g. https://review-preview.contoso.com')
-param previewUrl string
+@description('Registry login server, e.g. <acr>.azurecr.io (from registry.bicep). Empty for a public image.')
+param registryServer string = ''
+@description('Resource id of the managed identity with AcrPull on the registry (from registry.bicep)')
+param registryIdentityId string = ''
+@description('Public URL of the app, e.g. https://review.contoso.com. Empty = the free Azure hostname.')
+param appUrl string = ''
+@description('Public URL of the preview sandbox, a different hostname. Empty = the free Azure hostname.')
+param previewUrl string = ''
 param entraTenantId string
 param entraClientId string
 @secure()
@@ -89,6 +94,14 @@ resource env 'Microsoft.App/managedEnvironments@2023-05-01' = {
   }
 }
 
+var appName = '${name}-app'
+var previewName = '${name}-preview'
+var effectiveAppUrl = empty(appUrl) ? 'https://${appName}.${env.properties.defaultDomain}' : appUrl
+var effectivePreviewUrl = empty(previewUrl) ? 'https://${previewName}.${env.properties.defaultDomain}' : previewUrl
+var useRegistry = !empty(registryServer)
+var identity = useRegistry ? { type: 'UserAssigned', userAssignedIdentities: { '${registryIdentityId}': {} } } : { type: 'None' }
+var registries = useRegistry ? [{ server: registryServer, identity: registryIdentityId }] : []
+
 var dbUrl = 'postgres://${postgresAdminUser}:${uriComponent(postgresAdminPassword)}@${pg.properties.fullyQualifiedDomainName}:5432/vibe_review?sslmode=require'
 var storageConn = 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}'
 var secrets = [
@@ -102,8 +115,8 @@ var secrets = [
   { name: 'monday-token', value: empty(mondayApiToken) ? 'none' : mondayApiToken }
 ]
 var commonEnv = concat([
-  { name: 'APP_URL', value: appUrl }
-  { name: 'PREVIEW_URL', value: previewUrl }
+  { name: 'APP_URL', value: effectiveAppUrl }
+  { name: 'PREVIEW_URL', value: effectivePreviewUrl }
   { name: 'DATABASE_URL', secretRef: 'db-url' }
   { name: 'STORAGE_DRIVER', value: 'azure' }
   { name: 'AZURE_STORAGE_CONNECTION_STRING', secretRef: 'storage-conn' }
@@ -120,11 +133,12 @@ var commonEnv = concat([
    empty(mondayApiToken) ? [] : [{ name: 'MONDAY_API_TOKEN', secretRef: 'monday-token' }])
 
 resource app 'Microsoft.App/containerApps@2023-05-01' = {
-  name: '${name}-app'
+  name: appName
   location: location
+  identity: identity
   properties: {
     managedEnvironmentId: env.id
-    configuration: { secrets: secrets, ingress: { external: true, targetPort: 8080, transport: 'auto', allowInsecure: false } }
+    configuration: { secrets: secrets, registries: registries, ingress: { external: true, targetPort: 8080, transport: 'auto', allowInsecure: false } }
     template: {
       containers: [
         {
@@ -141,11 +155,12 @@ resource app 'Microsoft.App/containerApps@2023-05-01' = {
 }
 
 resource preview 'Microsoft.App/containerApps@2023-05-01' = {
-  name: '${name}-preview'
+  name: previewName
   location: location
+  identity: identity
   properties: {
     managedEnvironmentId: env.id
-    configuration: { secrets: secrets, ingress: { external: true, targetPort: 8080, transport: 'auto', allowInsecure: false } }
+    configuration: { secrets: secrets, registries: registries, ingress: { external: true, targetPort: 8080, transport: 'auto', allowInsecure: false } }
     template: {
       containers: [
         {
@@ -162,3 +177,6 @@ resource preview 'Microsoft.App/containerApps@2023-05-01' = {
 
 output appDefaultHost string = app.properties.configuration.ingress.fqdn
 output previewDefaultHost string = preview.properties.configuration.ingress.fqdn
+output appUrl string = effectiveAppUrl
+output previewUrl string = effectivePreviewUrl
+output signInRedirectUri string = '${effectiveAppUrl}/auth/callback'

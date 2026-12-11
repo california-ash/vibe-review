@@ -1,0 +1,69 @@
+# Vibe Review on Render (freelancer / small-team hosting).
+# In Render: New > Blueprint, pick this repository, then fill in the values it asks for.
+# Step-by-step guide: docs/render-setup.md
+#
+# Two web services from the same image (the app, and a separate sandbox that serves prototypes
+# on its own address), one Postgres database that also stores the prototype files.
+
+envVarGroups:
+  - name: vibe-review-settings
+    envVars:
+      - key: AUTH_PROVIDER
+        value: google
+      - key: STORAGE_DRIVER
+        value: postgres
+      # Your two addresses, e.g. https://review.yourstudio.com and https://preview.yourstudio.com
+      - key: APP_URL
+        sync: false
+      - key: PREVIEW_URL
+        sync: false
+      # From Google Cloud > APIs & Services > Credentials > OAuth client
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      # Your own email: you can do everything, including inviting people
+      - key: ADMIN_EMAILS
+        sync: false
+      # Optional, comma separated: other designers, and reviewers allowed to sign in
+      - key: DESIGNER_EMAILS
+        sync: false
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PREVIEW_SIGNING_SECRET
+        generateValue: true
+      - key: MAX_UPLOAD_MB
+        value: "50"
+
+services:
+  - type: web
+    name: vibe-review
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /healthz
+    envVars:
+      - key: SERVE
+        value: app
+      - key: DATABASE_URL
+        fromDatabase: { name: vibe-review-db, property: connectionString }
+      - fromGroup: vibe-review-settings
+
+  - type: web
+    name: vibe-review-preview
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /healthz
+    envVars:
+      - key: SERVE
+        value: preview
+      - key: DATABASE_URL
+        fromDatabase: { name: vibe-review-db, property: connectionString }
+      - fromGroup: vibe-review-settings
+
+databases:
+  - name: vibe-review-db
+    plan: 0.1c-256mb
+    databaseName: vibe_review
+    ipAllowList: []
