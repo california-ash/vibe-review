@@ -55,7 +55,7 @@ What happened next was the problem.
 
 ## Outcome
 
-_To fill in once teams have used it: number of projects and versions, time from prototype to feedback, how many change requests reached Linear or monday.com, and quotes from designers and leads._
+Outcomes are not available at this time, since it is still far to early to provide those updates. So come back later.
 
 ## What I learned
 
