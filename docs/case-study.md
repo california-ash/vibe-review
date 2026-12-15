@@ -59,7 +59,7 @@ _To fill in once teams have used it: number of projects and versions, time from 
 
 ## What I learned
 
-_To fill in. Possible themes: designing for AI-made artifacts, review as a product surface, how much security a "simple" sharing tool needs, and building with AI pair-programming tools._
+That when sharing files with teams the links will need to stay private and for that to work the org will need to host the repo internally for privacy. I think this still a challenge since designers dont get access to internal teams dev invironment usually. This will require a eng adopter to support the design teams request and help maintain the repo.
 
 ## What's next
 
