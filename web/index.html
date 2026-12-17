@@ -22,7 +22,7 @@
   <nav class="rail">
     <a class="navb" id="homeNav" href="/" data-nav>Home</a>
     <div class="gap"></div>
-    <h3>Spaces</h3>
+    <h3 id="railH">Spaces</h3>
     <div id="projList"></div>
     <div class="gap"></div>
     <button class="btn" id="newSpace" hidden>+ New space</button>
@@ -104,7 +104,7 @@
 </form></dialog>
 
 <dialog id="dSpace"><form method="dialog" id="fSpace" class="modal-body">
-  <h2 id="dsTitle">New space</h2><p class="meta">A space groups projects for a team, product area or client.</p>
+  <h2 id="dsTitle">New space</h2><p class="meta" id="dsIntro">A space groups projects for a team, product area or client.</p>
   <label class="l" for="snName">Name</label><input type="text" id="snName" required maxlength="60" placeholder="Commerce team">
   <label class="l" for="snDesc">Description</label><input type="text" id="snDesc" maxlength="200" placeholder="Checkout, cart and payments">
   <label class="l">Colour</label><div class="swatches" id="snColors"></div>
@@ -124,6 +124,17 @@
   <p class="meta" id="vErr" style="color:var(--acc2)"></p>
   <div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok" id="vSave">Save version</button></div>
 </form></dialog>
+<dialog id="dSpacePeople"><form method="dialog" id="fSpacePeople" class="modal-body">
+  <h2 id="spTitle">Share this space</h2><p class="meta" id="spIntro"></p>
+  <div id="spAdd"><label class="l" for="spEmail">Invite by email</label>
+  <div class="row" style="flex-wrap:nowrap"><input type="email" id="spEmail" maxlength="200" placeholder="lead@client.com" autocomplete="off"><button class="btn pri" id="spSend" value="invite">Invite</button></div>
+  <p class="meta" id="spErr" style="color:var(--acc2);min-height:1.2em;margin:6px 0 0"></p></div>
+  <div class="mlist" id="spList"></div>
+  <label class="l" for="spLink">Space link</label>
+  <div class="row" style="flex-wrap:nowrap"><input type="text" id="spLink" readonly><button class="btn" type="button" id="spCopy">Copy</button></div>
+  <div class="row" style="margin-top:18px;justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>Done</button></div>
+</form></dialog>
+
 <dialog id="dInvite"><form method="dialog" id="fInvite" class="modal-body">
   <h2>Collaborators</h2><p class="meta" id="invIntro">Collaborators can upload new versions, change status and edit this project. Everyone in your company can already view it and leave feedback.</p>
   <div id="invAdd"><label class="l" for="invEmail">Invite a designer by work email</label>

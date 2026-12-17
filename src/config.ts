@@ -19,8 +19,18 @@ const schema = z.object({
   AZURE_STORAGE_CONTAINER: z.string().default("prototypes"),
 
   DEV_AUTH: bool,
-  // Sign-in: "entra" (Microsoft Entra ID, company directory) or "google" (Google accounts limited by ALLOWED_* below).
-  AUTH_PROVIDER: z.enum(["entra", "google"]).default("entra"),
+  // "company": everyone who can sign in sees every shared project (one company, one directory).
+  // "freelancer": spaces are client spaces; reviewers only see the spaces they're invited to.
+  WORKSPACE_MODE: z.enum(["company", "freelancer"]).default("company"),
+  // Sign-in: "entra" (Microsoft Entra ID, company directory), "google" (Google accounts limited by ALLOWED_* below)
+  // or "email" (email sign-in links only).
+  AUTH_PROVIDER: z.enum(["entra", "google", "email"]).default("entra"),
+  // Also let invited people sign in with a one-time link sent to their email (no Google or Microsoft account needed).
+  EMAIL_SIGNIN: bool,
+  // Sending email: an API key from resend.com, and the address emails come from (on a domain verified in Resend).
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  APP_NAME: z.string().default("Vibe Review"),
   ENTRA_TENANT_ID: z.string().optional(),
   ENTRA_CLIENT_ID: z.string().optional(),
   ENTRA_CLIENT_SECRET: z.string().optional(),
@@ -42,18 +52,29 @@ const schema = z.object({
   MONDAY_API_TOKEN: z.string().optional(),
 });
 
-export type Config = z.infer<typeof schema>;
+export type Config = z.infer<typeof schema> & { emailSignin: boolean };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // Hosts like Render pass empty strings for unset variables; treat them as unset.
-  const c = schema.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== "")));
+  const parsed = schema.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== "")));
+  const canSend = !!(parsed.RESEND_API_KEY && parsed.EMAIL_FROM) || parsed.DEV_AUTH;
+  const c: Config = { ...parsed, emailSignin: (parsed.EMAIL_SIGNIN || parsed.AUTH_PROVIDER === "email") && canSend };
+  if (parsed.EMAIL_SIGNIN && !canSend) {
+    // Don't take the app down over this: Google sign-in keeps working, and email links switch on once both are set.
+    console.warn("EMAIL_SIGNIN is on but RESEND_API_KEY or EMAIL_FROM is missing, so email sign-in links are off for now.");
+  }
   if (!c.DEV_AUTH && c.AUTH_PROVIDER === "entra" && !(c.ENTRA_TENANT_ID && c.ENTRA_CLIENT_ID && c.ENTRA_CLIENT_SECRET)) {
     throw new Error("Set ENTRA_TENANT_ID, ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET, or DEV_AUTH=true for local development.");
   }
-  if (!c.DEV_AUTH && c.AUTH_PROVIDER === "google") {
-    if (!(c.GOOGLE_CLIENT_ID && c.GOOGLE_CLIENT_SECRET)) throw new Error("Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for Google sign-in.");
+  if (!c.DEV_AUTH && c.AUTH_PROVIDER === "google" && !(c.GOOGLE_CLIENT_ID && c.GOOGLE_CLIENT_SECRET)) {
+    throw new Error("Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for Google sign-in.");
+  }
+  if (c.AUTH_PROVIDER === "email" && !canSend) {
+    throw new Error("AUTH_PROVIDER=email sends sign-in links by email: set RESEND_API_KEY and EMAIL_FROM (see docs/render-setup.md).");
+  }
+  if (!c.DEV_AUTH && c.AUTH_PROVIDER !== "entra") {
     if (!c.ADMIN_EMAILS.length && !c.DESIGNER_EMAILS.length) {
-      throw new Error("With Google sign-in, set ADMIN_EMAILS or DESIGNER_EMAILS so at least one person can sign in and create projects.");
+      throw new Error("With Google or email sign-in, set ADMIN_EMAILS or DESIGNER_EMAILS so at least one person can sign in and create projects.");
     }
   }
   if (new URL(c.APP_URL).origin === new URL(c.PREVIEW_URL).origin) {

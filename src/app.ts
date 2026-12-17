@@ -6,12 +6,13 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import type { Storage } from "./storage.js";
 import type { Notifier } from "./notify.js";
+import { createMailer, type Mailer } from "./mail.js";
 import { authenticate, authRoutes } from "./auth.js";
 import { apiRoutes } from "./api.js";
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web");
 
-export function createApp(c: Config, db: Db, storage: Storage, notifier: Notifier): Express {
+export function createApp(c: Config, db: Db, storage: Storage, notifier: Notifier, mailer: Mailer = createMailer(c)): Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
@@ -37,8 +38,8 @@ export function createApp(c: Config, db: Db, storage: Storage, notifier: Notifie
   });
 
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
-  app.use("/auth", authRoutes(c, db));
-  app.use("/api", apiRoutes(c, db, storage, notifier));
+  app.use("/auth", authRoutes(c, db, mailer));
+  app.use("/api", apiRoutes(c, db, storage, notifier, mailer));
   app.use(express.static(webDir, { index: false, maxAge: "5m" }));
   app.get("/cli/vibe.mjs", (_req, res) => res.type("text/javascript").sendFile(path.join(webDir, "../cli/vibe.mjs")));
   app.get(["/", "/s/*", "/p/*", "/v/*", "/settings"], (_req, res) => res.sendFile(path.join(webDir, "index.html")));

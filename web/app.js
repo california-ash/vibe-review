@@ -25,6 +25,8 @@ const cur = { size: "desk", page: null, grid: false, cmp: "", cmpVersion: null }
 let cmode = false, pending = null, replyTo = null, showRes = false, focusId = null;
 let frames = []; // [{el, v, i, page}]
 const isDesigner = () => me && me.role !== "reviewer";
+const freelancer = () => me?.mode === "freelancer"; // spaces are client spaces; clients only see theirs
+let spacePeople = null; // { sid, members, can_edit, email_enabled } for the open space
 const canEdit = () => !!project?.can_edit;
 let members = null; // { owner, members, can_edit } for the open project
 const AV = ["#2f6fde", "#2f7a4a", "#e8703a", "#1f8a8a", "#c98a12", "#c2456b"];
@@ -52,7 +54,7 @@ async function load() {
     [projects, spaces] = await Promise.all([api("/projects"), api("/spaces")]);
     view = r.home ? "home" : r.s ? "space" : "project";
     if (view !== "project") {
-      curSpace = r.s || null; project = null; version = null; comments = []; frames = [];
+      curSpace = r.s || null; spacePeople = null; project = null; version = null; comments = []; frames = [];
       if (cmode) setCmode(false);
       status(""); render(true); return;
     }
@@ -81,7 +83,9 @@ async function load() {
 const inSpace = (sid) => projects.filter((p) => (sid === "unsorted" ? !spaces.some((s) => s.id === p.space_id) : p.space_id === sid));
 function spaceList() {
   const list = spaces.map((s) => ({ ...s, color: safeColor(s.color) }));
-  if (inSpace("unsorted").length) list.push({ id: "unsorted", slug: "unsorted", name: "Unsorted", description: "Projects not in a space yet", color: "#9b9a97" });
+  if (inSpace("unsorted").length) list.push(freelancer()
+    ? { id: "unsorted", slug: "unsorted", name: "Not shared yet", description: "Only your studio can see these", color: "#9b9a97" }
+    : { id: "unsorted", slug: "unsorted", name: "Unsorted", description: "Projects not in a space yet", color: "#9b9a97" });
   return list;
 }
 function renderRail() {
@@ -91,8 +95,10 @@ function renderRail() {
     const ps = inSpace(s.id);
     return `<a class="navb${view === "space" && curSpace === s.slug ? " on" : ""}" href="/s/${esc(s.slug)}" data-nav><span class="dot" style="background:${s.color}">${initial(s.name)}</span>${esc(s.name)}<span class="n">${ps.length}</span></a>` +
       (s.slug === openS ? `<div class="sub">${ps.map((p) => `<a class="proj${project && p.id === project.id ? " on" : ""}" href="/p/${esc(p.slug)}" data-nav style="color:inherit;text-decoration:none"><b>${esc(p.name)}</b></a>`).join("")}</div>` : "");
-  }).join("") || `<p class="meta" style="margin:4px 10px">${isDesigner() ? "Create a space for a team or product area." : "Nothing shared yet."}</p>`;
+  }).join("") || `<p class="meta" style="margin:4px 10px">${isDesigner() ? (freelancer() ? "Create a space for each client." : "Create a space for a team or product area.") : "Nothing shared yet."}</p>`;
   $("newSpace").hidden = $("newProj").hidden = !isDesigner();
+  $("newSpace").textContent = freelancer() ? "+ New client" : "+ New space";
+  $("railH").textContent = freelancer() ? (isDesigner() ? "Clients" : "Shared with you") : "Spaces";
 }
 function projCard(p) {
   return `<a class="card" href="/p/${esc(p.slug)}" data-nav style="text-decoration:none"><div class="shot" ${p.thumb_url ? `data-thumb="${esc(p.thumb_url)}"` : ""}>${p.thumb_url ? "" : `<div class="none">No versions yet</div>`}</div>` +
@@ -110,9 +116,9 @@ function renderHome() {
   const match = (p) => !q || (p.name + " " + (p.description || "")).toLowerCase().includes(q);
   if (view === "home") {
     const recent = projects.filter(match).slice(0, 8);
-    h.innerHTML = `<div class="hh"><div><h1>Home</h1><p>Your team's prototypes, organised by space.</p></div><div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search projects" aria-label="Search projects"></div></div>
-      <div class="sec"><h2>Spaces</h2><div class="grid">${spaceList().map((s) => { const n = inSpace(s.id).length;
-        return `<a class="card" href="/s/${esc(s.slug)}" data-nav style="text-decoration:none"><div class="band2" style="background:color-mix(in srgb,${s.color} 16%,var(--panel))"><span class="dot" style="background:${s.color}">${initial(s.name)}</span></div><div class="body"><b>${esc(s.name)}</b><span class="meta">${esc(s.description)}</span><span class="meta">${n} project${n === 1 ? "" : "s"}${s.updated_at ? ` · updated ${esc(fmt(s.updated_at))}` : ""}</span></div></a>`; }).join("")}${isDesigner() ? `<button class="card add" data-newspace>+ New space</button>` : ""}</div></div>
+    h.innerHTML = `<div class="hh"><div><h1>Home</h1><p>${freelancer() ? (isDesigner() ? "Your clients' prototypes, one space per client." : "Prototypes shared with you.") : "Your team's prototypes, organised by space."}</p></div><div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search projects" aria-label="Search projects"></div></div>
+      <div class="sec"><h2>${freelancer() && isDesigner() ? "Clients" : "Spaces"}</h2><div class="grid">${spaceList().map((s) => { const n = inSpace(s.id).length;
+        return `<a class="card" href="/s/${esc(s.slug)}" data-nav style="text-decoration:none"><div class="band2" style="background:color-mix(in srgb,${s.color} 16%,var(--panel))"><span class="dot" style="background:${s.color}">${initial(s.name)}</span></div><div class="body"><b>${esc(s.name)}</b><span class="meta">${esc(s.description)}</span><span class="meta">${n} project${n === 1 ? "" : "s"}${freelancer() && isDesigner() && s.id !== "unsorted" ? ` · ${s.member_count ? `${s.member_count} ${s.member_count === 1 ? "person" : "people"}` : "not shared yet"}` : ""}${s.updated_at ? ` · updated ${esc(fmt(s.updated_at))}` : ""}</span></div></a>`; }).join("")}${isDesigner() ? `<button class="card add" data-newspace>${freelancer() ? "+ New client" : "+ New space"}</button>` : ""}</div></div>
       <div class="sec"><h2>${q ? "Matching projects" : "Recently updated"}</h2><div class="grid">${recent.map(projCard).join("") || `<p class="meta">${q ? "No projects match." : isDesigner() ? "No projects yet. Create a space, then a project." : "Nothing has been shared with you yet."}</p>`}</div></div>`;
   } else {
     const s = spaceList().find((x) => x.slug === curSpace);
@@ -120,16 +126,18 @@ function renderHome() {
     const ps = inSpace(s.id).filter(match);
     h.innerHTML = `<div class="crumb"><a href="/" data-nav style="color:inherit">Home</a>/<span>${esc(s.name)}</span></div>
       <div class="hh"><span class="dot" style="background:${s.color};width:44px;height:44px;border-radius:10px;font-size:20px">${initial(s.name)}</span><div><h1>${esc(s.name)}</h1><p>${esc(s.description)}</p></div>
-      <div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search this space" aria-label="Search this space">${isDesigner() && s.id !== "unsorted" ? `<button class="btn" data-editspace="${esc(s.id)}">Edit space</button>` : ""}${isDesigner() ? `<button class="btn acc" data-newproj="${esc(s.id)}">+ New project</button>` : ""}</div></div>
+      <div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search this space" aria-label="Search this space">${s.id !== "unsorted" ? `<button class="people" id="spPeople" aria-label="People in this space"></button>${isDesigner() ? `<button class="btn" data-sharespace="${esc(s.id)}">Share</button>` : ""}` : ""}${isDesigner() && s.id !== "unsorted" ? `<button class="btn" data-editspace="${esc(s.id)}">${freelancer() ? "Edit client" : "Edit space"}</button>` : ""}${isDesigner() ? `<button class="btn acc" data-newproj="${esc(s.id)}">+ New project</button>` : ""}</div></div>
       <div class="grid">${ps.map(projCard).join("") || `<p class="meta">No projects in this space yet.</p>`}</div>`;
   }
+  if (view === "space") { renderSpacePeople(); if (spacePeople?.sid !== curSpaceObj()?.id) loadSpacePeople(); }
   const qi = $("homeQ"); qi.value = q;
   qi.oninput = (e) => { q = e.target.value.trim().toLowerCase(); const pos = e.target.selectionStart; renderHome(); const n = $("homeQ"); n.focus(); n.setSelectionRange(pos, pos); };
   fillThumbs(h);
 }
 function openSpace(sp) {
   editingSpace = sp || null; $("fSpace").reset();
-  $("dsTitle").textContent = sp ? "Edit space" : "New space"; $("snName").value = sp?.name || ""; $("snDesc").value = sp?.description || "";
+  $("dsTitle").textContent = sp ? (freelancer() ? "Edit client" : "Edit space") : freelancer() ? "New client" : "New space";
+  $("dsIntro").textContent = freelancer() ? "Each client gets a private space. Only people you invite to it can see its projects." : "A space groups projects for a team, product area or client."; $("snName").value = sp?.name || ""; $("snDesc").value = sp?.description || "";
   const col = sp?.color || COLORS[spaces.length % COLORS.length];
   $("snColors").innerHTML = COLORS.map((c, i) => `<label><input type="radio" name="snColor" value="${c}"${c === col ? " checked" : ""} aria-label="Colour ${i + 1}"><span style="background:${c}"></span></label>`).join("");
   $("snDel").hidden = !sp; $("dSpace").showModal();
@@ -147,7 +155,8 @@ $("dSpace").addEventListener("close", async () => {
 });
 function openProj(spaceId) {
   $("fProj").reset();
-  $("pnSpace").innerHTML = `<option value="">Unsorted</option>` + spaces.map((s) => `<option value="${esc(s.id)}"${s.id === spaceId ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  document.querySelector("label[for=pnSpace]").textContent = freelancer() ? "Client" : "Space";
+  $("pnSpace").innerHTML = `<option value="">${freelancer() ? "Not shared yet" : "Unsorted"}</option>` + spaces.map((s) => `<option value="${esc(s.id)}"${s.id === spaceId ? " selected" : ""}>${esc(s.name)}</option>`).join("");
   $("dProj").showModal();
 }
 
@@ -157,8 +166,9 @@ function render(rebuildStage) {
   $("homeView").hidden = isProj; $("projMain").hidden = $("side").hidden = !isProj;
   if (!isProj) { renderHome(); return; }
   const sp = project && spaces.find((s) => s.id === project.space_id);
-  $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : "Unsorted")}</a>` +
-    (project && canEdit() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">Unsorted</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
+  const noSpace = freelancer() ? "Not shared yet" : "Unsorted";
+  $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : noSpace)}</a>` +
+    (project && canEdit() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">${noSpace}</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
   $("projSel").innerHTML = projects.map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
   $("newProj").hidden = !isDesigner();
   $("pName").textContent = project ? project.name : isDesigner() ? "Create your first project" : "Nothing shared with you yet";
@@ -311,6 +321,8 @@ document.addEventListener("click", async (e) => {
   const sc = e.target.closest("[data-scr]");
   if (sc) { cur.grid = false; cur.page = sc.dataset.scr; render(true); return; }
   if (e.target.closest("[data-newspace]")) { openSpace(null); return; }
+  if (e.target.closest("[data-sharespace]") || e.target.closest("#spPeople")) { openSpacePeople(); return; }
+  const sd = e.target.closest("[data-spdel]"); if (sd) { removeSpacePerson(sd.dataset.spdel); return; }
   const es = e.target.closest("[data-editspace]"); if (es) { openSpace(spaces.find((s) => s.id === es.dataset.editspace)); return; }
   const np = e.target.closest("[data-newproj]"); if (np) { openProj(np.dataset.newproj === "unsorted" ? "" : np.dataset.newproj); return; }
   const pn = e.target.closest("[data-pin]");
@@ -413,7 +425,7 @@ function renderInvite() {
   const m = members; if (!m) return;
   $("invAdd").hidden = !m.can_edit;
   $("invIntro").textContent = m.can_edit
-    ? "Collaborators can upload new versions, change status and edit this project. Everyone in your company can already view it and leave feedback."
+    ? "Collaborators can upload new versions, change status and edit this project. " + (freelancer() ? "People invited to its client space can already view it and leave feedback." : "Everyone in your company can already view it and leave feedback.")
     : "These people can upload new versions of this project. Ask one of them to invite you if you need to.";
   const row = (u, tag, del) => `<div class="mrow">${avatar(u.name, u.email || u.name)}<div class="who2"><b>${esc(u.name)}</b><span>${esc(u.email && u.email !== u.name ? u.email : tag === "Invited" ? "Joins when they first sign in" : "")}</span></div>${tag ? `<span class="tag">${tag}</span>` : ""}${del ? `<button class="lnk" type="button" data-mdel="${esc(u.id)}">${u.user_id === me?.id ? "Leave" : "Remove"}</button>` : ""}</div>`;
   $("invList").innerHTML = (m.owner ? row(m.owner, "Owner", false) : "") +
@@ -428,7 +440,7 @@ $("fInvite").onsubmit = async (e) => {
   try {
     const r = await api(`/projects/${project.id}/members`, { method: "POST", json: { email } });
     $("invEmail").value = ""; $("invErr").textContent = "";
-    toast(r.pending ? `Invited ${r.email}. Send them the project link.` : `${r.name} can now upload versions`);
+    toast(r.emailed ? `Invited ${r.email}. They'll get an email.` : r.pending ? `Invited ${r.email}. Send them the project link.` : `${r.name} can now upload versions`);
     members = { ...(await api(`/projects/${project.id}/members`)), pid: project.id }; renderPeople(); renderInvite();
   } catch (err) { $("invErr").textContent = err.message; }
 };
@@ -444,11 +456,67 @@ document.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message); }
 });
 
+// ---------- space people (client access) ----------
+const curSpaceObj = () => spaces.find((s) => s.slug === curSpace);
+async function loadSpacePeople() {
+  const sp = curSpaceObj(); if (!sp) return;
+  if (spacePeople?.sid !== sp.id) { spacePeople = null; renderSpacePeople(); }
+  try { spacePeople = { ...(await api(`/spaces/${sp.id}/members`)), sid: sp.id }; } catch { return; }
+  renderSpacePeople();
+}
+function renderSpacePeople() {
+  const btn = $("spPeople"); const sp = curSpaceObj();
+  if (btn) {
+    const ms = spacePeople && sp && spacePeople.sid === sp.id ? spacePeople.members : [];
+    const joined = ms.filter((m) => !m.pending), pend = ms.length - joined.length;
+    btn.hidden = !ms.length;
+    btn.innerHTML = joined.slice(0, 4).map((u) => avatar(u.name, u.email || u.name)).join("") + (joined.length > 4 ? `<span class="av more">+${joined.length - 4}</span>` : "") + (pend ? `<span class="meta" style="margin-left:8px">${pend} invited</span>` : "");
+    btn.title = ms.map((u) => u.name).join(", ");
+  }
+  if (!$("dSpacePeople").open || !spacePeople || !sp) return;
+  const m = spacePeople;
+  $("spTitle").textContent = `Share ${sp.name}`;
+  $("spAdd").hidden = !m.can_edit;
+  $("spIntro").textContent = freelancer()
+    ? `People you invite see every project in ${sp.name} and can leave feedback. They don't see your other clients.${m.email_enabled ? " They'll get an email and sign in with it; no password needed." : ""}`
+    : `People you invite can find every project in ${sp.name} from their home page.`;
+  const row = (u) => `<div class="mrow">${avatar(u.name, u.email || u.name)}<div class="who2"><b>${esc(u.name)}</b><span>${esc(u.pending ? "Invited, hasn't signed in yet" : u.email && u.email !== u.name ? u.email : "")}</span></div>${u.pending ? `<span class="tag">Invited</span>` : u.role && u.role !== "reviewer" ? `<span class="tag">${u.role === "admin" ? "Admin" : "Designer"}</span>` : ""}${m.can_edit || u.user_id === me?.id ? `<button class="lnk" type="button" data-spdel="${esc(u.id)}">${u.user_id === me?.id ? "Leave" : "Remove"}</button>` : ""}</div>`;
+  $("spList").innerHTML = m.members.map(row).join("") || `<p class="meta">${m.can_edit ? "Nobody else yet. Invite your client contacts above." : ""}</p>`;
+  $("spLink").value = `${location.origin}/s/${sp.slug}`;
+}
+function openSpacePeople() {
+  $("spErr").textContent = ""; $("spEmail").value = "";
+  $("dSpacePeople").showModal(); renderSpacePeople(); loadSpacePeople();
+  if (isDesigner()) $("spEmail").focus();
+}
+$("fSpacePeople").onsubmit = async (e) => {
+  if (e.submitter?.value !== "invite") return;
+  e.preventDefault();
+  const sp = curSpaceObj(); const email = $("spEmail").value.trim(); if (!sp) return; if (!email) { $("spEmail").focus(); return; }
+  try {
+    const r = await api(`/spaces/${sp.id}/members`, { method: "POST", json: { email } });
+    $("spEmail").value = ""; $("spErr").textContent = "";
+    toast(r.emailed ? `Invited ${r.email}. They'll get an email.` : `Invited ${r.email}. Send them the space link.`);
+    await loadSpacePeople(); load();
+  } catch (err) { $("spErr").textContent = err.message; }
+};
+async function removeSpacePerson(id) {
+  const sp = curSpaceObj(); if (!sp) return;
+  const leaving = spacePeople?.members.find((m) => m.id === id)?.user_id === me?.id;
+  try {
+    await api(`/spaces/${sp.id}/members/${id}`, { method: "DELETE" });
+    toast(leaving ? "You left this space" : "Removed");
+    if (leaving) { $("dSpacePeople").close(); go("/"); return; }
+    await loadSpacePeople();
+  } catch (err) { toast(err.message); }
+}
+$("spCopy").onclick = async () => { try { await navigator.clipboard.writeText($("spLink").value); toast("Link copied"); } catch { $("spLink").select(); toast("Select and copy the link"); } };
+
 // ---------- boot ----------
 (async () => {
   try { me = await api("/me"); } catch { return; }
   $("whoName").textContent = `${me.name} · ${me.role === "reviewer" ? "Reviewer" : me.role === "admin" ? "Admin" : "Designer"}`;
-  $("settingsBtn").hidden = false;
+  $("settingsBtn").hidden = !isDesigner() && freelancer(); // clients only review; they never push
   $("settingsBtn").onclick = (e) => { e.preventDefault(); go("/settings"); };
   load();
 })();
