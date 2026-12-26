@@ -1,5 +1,6 @@
 import express, { type Request, type Response, type NextFunction } from "express";
 import multer from "multer";
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
@@ -47,6 +48,13 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const p = q.rows[0];
     return p && (await canView(req, p)) ? p : null;
   }
+  /** Archived projects stay readable by link, but nothing in them changes until they're restored. */
+  async function isArchived(p: { id: string }) {
+    return !!(await db.query(
+      "SELECT 1 FROM projects p LEFT JOIN spaces s ON s.id=p.space_id WHERE p.id=$1 AND (p.archived_at IS NOT NULL OR s.archived_at IS NOT NULL)", [p.id])).rowCount;
+  }
+  const ARCHIVED = { error: "This project is archived. Restore it first." };
+  const SPACE_ARCHIVED = { error: "This space is archived. Restore it first." };
   async function version(req: Request, id: string) {
     if (!isUuid(id)) return null;
     const q = await db.query(
@@ -63,6 +71,28 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const u = req.user!;
     if (u.role === "admin" || p.created_by === u.id) return true;
     return !!(await db.query("SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2", [p.id, u.id])).rowCount;
+  }
+  /** Deleting is permanent, so only the owner or an admin can do it. */
+  const canDelete = (req: Request, p: { created_by: string | null }) => req.user!.role === "admin" || p.created_by === req.user!.id;
+  /** Deletes projects with their versions and feedback, then their stored files. */
+  async function deleteProjects(client: PoolClient, ids: string[]) {
+    // Lock the projects first, so an upload in progress finishes and its files are cleaned up too.
+    await client.query("SELECT 1 FROM projects WHERE id=ANY($1) FOR UPDATE", [ids]);
+    const versionIds = (await client.query("SELECT id FROM versions WHERE project_id=ANY($1)", [ids])).rows.map((v) => v.id as string);
+    await client.query("DELETE FROM projects WHERE id=ANY($1)", [ids]);
+    return versionIds;
+  }
+  async function deleteFiles(versionIds: string[]) {
+    for (const id of versionIds) await storage.deletePrefix(`${id}/`).catch((e) => console.error(`couldn't delete files of version ${id}:`, e));
+  }
+  async function transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
   }
   const NO_EDIT = { error: "Only this project's owner and collaborators can do this. Ask them to invite you." };
 
@@ -86,15 +116,20 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }
   const COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour.");
 
+  // Lists leave archived items out unless asked with ?include=archived.
   r.get("/spaces", wrap(async (req, res) => {
+    const archived = req.query.include === "archived" && req.user!.role !== "reviewer";
     const q = await db.query(
-      `SELECT s.id, s.slug, s.name, s.description, s.color,
+      `SELECT s.id, s.slug, s.name, s.description, s.color, s.archived_at,
          count(p.id) FILTER (WHERE $1 OR EXISTS (SELECT 1 FROM versions v WHERE v.project_id=p.id AND v.status<>'draft'))::int AS project_count,
          max(p.updated_at) AS updated_at,
-         (SELECT count(*)::int FROM space_members sm WHERE sm.space_id=s.id) AS member_count
-       FROM spaces s LEFT JOIN projects p ON p.space_id=s.id AND ($2 OR ${CLIENT_SEES("$3")})
-       WHERE $2 OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3) OR p.id IS NOT NULL
-       GROUP BY s.id ORDER BY s.name`, [canSeeDrafts(req), seesAll(req), req.user!.id]);
+         (SELECT count(*)::int FROM space_members sm WHERE sm.space_id=s.id) AS member_count,
+         CASE WHEN $1 THEN (SELECT count(*)::int FROM projects a WHERE a.space_id=s.id) END AS total_projects,
+         $1 AND ($5 OR s.created_by=$3 OR NOT EXISTS (SELECT 1 FROM projects a WHERE a.space_id=s.id)) AS can_delete
+       FROM spaces s LEFT JOIN projects p ON p.space_id=s.id AND p.archived_at IS NULL AND ($2 OR ${CLIENT_SEES("$3")})
+       WHERE ($4 OR s.archived_at IS NULL)
+         AND ($2 OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3) OR p.id IS NOT NULL)
+       GROUP BY s.id ORDER BY s.name`, [canSeeDrafts(req), seesAll(req), req.user!.id, archived, req.user!.role === "admin"]);
     res.json(q.rows);
   }));
 
@@ -119,11 +154,36 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   r.delete("/spaces/:id", requireRole("designer"), wrap(async (req, res) => {
     const sp = await spaceBySlug(req.params.id);
     if (!sp) return res.status(404).json({ error: "Space not found." });
-    if ((await db.query("SELECT 1 FROM projects WHERE space_id=$1 LIMIT 1", [sp.id])).rowCount) return res.status(409).json({ error: "Move or delete this space's projects first." });
-    await db.query("DELETE FROM spaces WHERE id=$1", [sp.id]);
-    audit(req, "space.delete", sp.id);
-    res.json({ ok: true });
+    // ?projects=keep moves the space's projects to Unsorted; ?projects=delete deletes them too.
+    const mode = z.enum(["keep", "delete"]).optional().parse(req.query.projects);
+    const out = await transaction(async (client) => {
+      await client.query("SELECT 1 FROM spaces WHERE id=$1 FOR UPDATE", [sp.id]); // no project can join the space meanwhile
+      const ps = (await client.query("SELECT id, created_by FROM projects WHERE space_id=$1", [sp.id])).rows;
+      if (ps.length && !mode) return { status: 409, error: "This space has projects. Choose whether to keep or delete them." };
+      if (ps.length && !canDelete(req, sp)) return { status: 403, error: "Only the person who created this space or an admin can delete it while it has projects." };
+      if (mode === "delete" && !ps.every((p) => canDelete(req, p))) return { status: 403, error: "Some projects here belong to other people. Keep the projects, or ask an admin." };
+      const versionIds = mode === "delete" ? await deleteProjects(client, ps.map((p) => p.id)) : [];
+      // Projects kept from an archived space stay archived instead of reappearing.
+      if (sp.archived_at) await client.query("UPDATE projects SET archived_at=COALESCE(archived_at,$2), archived_by=COALESCE(archived_by,$3) WHERE space_id=$1", [sp.id, sp.archived_at, sp.archived_by]);
+      await client.query("DELETE FROM spaces WHERE id=$1", [sp.id]);
+      return { versionIds, deleted: mode === "delete" ? ps.length : 0 };
+    });
+    if ("error" in out) return res.status(out.status!).json({ error: out.error });
+    await deleteFiles(out.versionIds!);
+    audit(req, "space.delete", `${sp.id} ${sp.name}`);
+    res.json({ ok: true, deleted_projects: out.deleted });
   }));
+
+  for (const action of ["archive", "restore"] as const) {
+    r.post(`/spaces/:id/${action}`, requireRole("designer"), wrap(async (req, res) => {
+      const sp = await spaceBySlug(req.params.id);
+      if (!sp) return res.status(404).json({ error: "Space not found." });
+      const on = action === "archive";
+      const q = await db.query("UPDATE spaces SET archived_at=CASE WHEN $2 THEN COALESCE(archived_at, now()) END, archived_by=CASE WHEN $2 THEN COALESCE(archived_by, $3::uuid) END WHERE id=$1 RETURNING id, slug, archived_at", [sp.id, on, req.user!.id]);
+      audit(req, `space.${action}`, sp.id);
+      res.json(q.rows[0]);
+    }));
+  }
 
   // ---------- space people (clients) ----------
   // Designers and admins invite people to a space by email. In freelancer mode that's how a client gets access:
@@ -143,6 +203,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   r.post("/spaces/:id/members", requireRole("designer"), wrap(async (req, res) => {
     const sp = await spaceBySlug(req.params.id);
     if (!sp) return res.status(404).json({ error: "Space not found." });
+    if (sp.archived_at) return res.status(409).json(SPACE_ARCHIVED);
     const email = INVITE_EMAIL.parse(req.body?.email);
     const u = (await db.query("SELECT id, name FROM users WHERE lower(email)=$1 ORDER BY last_seen_at DESC NULLS LAST LIMIT 1", [email])).rows[0];
     const q = u
@@ -177,17 +238,20 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   }));
 
   r.get("/projects", wrap(async (req, res) => {
-    const drafts = canSeeDrafts(req);
+    const drafts = canSeeDrafts(req), archived = req.query.include === "archived";
     const q = await db.query(
-      `SELECT p.id, p.slug, p.name, p.description, p.updated_at, p.space_id, e.can_edit,
+      `SELECT p.id, p.slug, p.name, p.description, p.updated_at, p.space_id, e.can_edit, ($3 OR p.created_by IS NOT DISTINCT FROM $2) AS can_delete,
+         p.archived_at, (p.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) AS archived,
          lv.number AS latest_number, lv.status AS latest_status, lv.id AS latest_id, lv.entry AS latest_entry,
          (SELECT count(*)::int FROM comments c WHERE c.version_id=lv.id AND c.parent_id IS NULL AND c.resolved_at IS NULL AND c.kind<>'approve') AS open_count,
          (SELECT count(*)::int FROM versions v WHERE v.project_id=p.id AND ($1 OR e.can_edit OR v.status<>'draft')) AS version_count
        FROM projects p
+       LEFT JOIN spaces s ON s.id=p.space_id
        CROSS JOIN LATERAL (SELECT ($3 OR p.created_by=$2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=$2)) AS can_edit) e
        LEFT JOIN LATERAL (SELECT id, number, status, entry FROM versions v WHERE v.project_id=p.id AND ($1 OR e.can_edit OR v.status<>'draft') ORDER BY number DESC LIMIT 1) lv ON true
-       WHERE $4 OR ${CLIENT_SEES("$2")}
-       ORDER BY p.updated_at DESC`, [drafts, req.user!.id, req.user!.role === "admin", seesAll(req)]);
+       WHERE ($4 OR ${CLIENT_SEES("$2")})
+         AND ((p.archived_at IS NULL AND s.archived_at IS NULL) OR ($5 AND ($1 OR e.can_edit)))
+       ORDER BY p.updated_at DESC`, [drafts, req.user!.id, req.user!.role === "admin", seesAll(req), archived]);
     res.json(withThumb(drafts ? q.rows : q.rows.filter((p) => p.version_count > 0 || p.can_edit)));
   }));
 
@@ -203,7 +267,9 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const b = projectBody.parse(req.body);
     let slug = slugify(b.name);
     if ((await db.query("SELECT 1 FROM projects WHERE slug=$1", [slug])).rowCount) slug += "-" + Math.random().toString(36).slice(2, 6);
-    if (b.space_id && !(await visibleSpace(req, b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
+    const target = b.space_id ? await visibleSpace(req, b.space_id) : null;
+    if (b.space_id && !target) return res.status(400).json({ error: "That space doesn't exist." });
+    if (target?.archived_at) return res.status(409).json(SPACE_ARCHIVED);
     const q = await db.query(
       "INSERT INTO projects(slug, name, description, linear_team_id, monday_board_id, space_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
       [slug, b.name, b.description, b.linear_team_id || null, b.monday_board_id || null, b.space_id ?? null, req.user!.id]);
@@ -216,7 +282,9 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
     const b = projectBody.partial().parse(req.body);
-    if (b.space_id && !(await visibleSpace(req, b.space_id))) return res.status(400).json({ error: "That space doesn't exist." });
+    const target = b.space_id && b.space_id !== p.space_id ? await visibleSpace(req, b.space_id) : null;
+    if (b.space_id && b.space_id !== p.space_id && !target) return res.status(400).json({ error: "That space doesn't exist." });
+    if (target?.archived_at) return res.status(409).json(SPACE_ARCHIVED);
     const q = await db.query(
       `UPDATE projects SET name=COALESCE($2,name), description=COALESCE($3,description),
          linear_team_id=COALESCE($4,linear_team_id), monday_board_id=COALESCE($5,monday_board_id),
@@ -236,7 +304,38 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
        FROM versions v LEFT JOIN users u ON u.id=v.author
        WHERE v.project_id=$1 AND ($2 OR v.status<>'draft') ORDER BY v.number`, [p.id, drafts]);
     if (!drafts && !vs.rowCount) return res.status(404).json({ error: "Project not found." });
-    res.json({ ...p, can_edit: editable, versions: vs.rows });
+    res.json({ ...p, can_edit: editable, can_delete: canDelete(req, p), archived: await isArchived(p), versions: vs.rows });
+  }));
+
+  r.post("/projects/:ref/archive", wrap(async (req, res) => {
+    const p = await project(req, req.params.ref);
+    if (!p) return res.status(404).json({ error: "Project not found." });
+    if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
+    const q = await db.query("UPDATE projects SET archived_at=COALESCE(archived_at, now()), archived_by=COALESCE(archived_by, $2) WHERE id=$1 RETURNING id, slug, space_id, archived_at", [p.id, req.user!.id]);
+    audit(req, "project.archive", p.id);
+    res.json(q.rows[0]);
+  }));
+
+  r.post("/projects/:ref/restore", wrap(async (req, res) => {
+    const p = await project(req, req.params.ref);
+    if (!p) return res.status(404).json({ error: "Project not found." });
+    if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
+    // If its space is still archived, the project comes back in Unsorted; otherwise it would stay hidden.
+    const q = await db.query(
+      `UPDATE projects SET archived_at=NULL, archived_by=NULL,
+         space_id=(SELECT s.id FROM spaces s WHERE s.id=projects.space_id AND s.archived_at IS NULL)
+       WHERE id=$1 RETURNING id, slug, space_id, archived_at`, [p.id]);
+    audit(req, "project.restore", p.id);
+    res.json({ ...q.rows[0], moved_to_unsorted: !!p.space_id && !q.rows[0].space_id });
+  }));
+
+  r.delete("/projects/:ref", wrap(async (req, res) => {
+    const p = await project(req, req.params.ref);
+    if (!p) return res.status(404).json({ error: "Project not found." });
+    if (!canDelete(req, p)) return res.status(403).json({ error: "Only this project's owner or an admin can delete it. You can archive it instead." });
+    await deleteFiles(await transaction((client) => deleteProjects(client, [p.id])));
+    audit(req, "project.delete", `${p.id} ${p.name}`);
+    res.json({ ok: true });
   }));
 
   const upload = multer({
@@ -257,6 +356,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
+    if (await isArchived(p)) return res.status(409).json(ARCHIVED);
     const b = versionBody.parse(req.body);
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     const total = files.reduce((n, f) => n + f.size, 0);
@@ -304,6 +404,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const v = await version(req, req.params.id);
     if (!v) return res.status(404).json({ error: "Version not found." });
     if (!(await canEdit(req, { id: v.project_id, created_by: v.project_owner }))) return res.status(403).json(NO_EDIT);
+    if (await isArchived({ id: v.project_id })) return res.status(409).json(ARCHIVED);
     const q = await db.query("UPDATE versions SET status=$2 WHERE id=$1 RETURNING id, status", [v.id, b.status]);
     audit(req, "version.status." + b.status, req.params.id);
     res.json(q.rows[0]);
@@ -333,6 +434,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   r.post("/versions/:id/comments", wrap(async (req, res) => {
     const v = await version(req, req.params.id);
     if (!v) return res.status(404).json({ error: "Version not found." });
+    if (await isArchived({ id: v.project_id })) return res.status(409).json(ARCHIVED);
     const b = commentBody.parse(req.body);
     if (b.parent_id) {
       const p = await db.query("SELECT 1 FROM comments WHERE id=$1 AND version_id=$2 AND parent_id IS NULL", [b.parent_id, v.id]);
@@ -366,6 +468,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   r.patch("/comments/:id", wrap(async (req, res) => {
     const cm = await ownComment(req);
     if (!cm) return res.status(404).json({ error: "Comment not found." });
+    if (await isArchived({ id: cm.project_id })) return res.status(409).json(ARCHIVED);
     const b = z.object({ resolved: z.boolean() }).parse(req.body);
     const q = await db.query("UPDATE comments SET resolved_at=CASE WHEN $2 THEN now() END, resolved_by=CASE WHEN $2 THEN $3::uuid END WHERE id=$1 RETURNING id, resolved_at",
       [cm.id, b.resolved, req.user!.id]);
@@ -375,6 +478,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
   r.delete("/comments/:id", wrap(async (req, res) => {
     const cm = await ownComment(req);
     if (!cm) return res.status(404).json({ error: "Comment not found." });
+    if (await isArchived({ id: cm.project_id })) return res.status(409).json(ARCHIVED);
     if (cm.author !== req.user!.id && req.user!.role === "reviewer") return res.status(403).json({ error: "You can only delete your own comments." });
     await db.query("DELETE FROM comments WHERE id=$1", [cm.id]);
     res.json({ ok: true });
@@ -398,6 +502,7 @@ export function apiRoutes(c: Config, db: Db, storage: Storage, notifier: Notifie
     const p = await project(req, req.params.ref);
     if (!p) return res.status(404).json({ error: "Project not found." });
     if (!(await canEdit(req, p))) return res.status(403).json(NO_EDIT);
+    if (await isArchived(p)) return res.status(409).json(ARCHIVED);
     const email = INVITE_EMAIL.parse(req.body?.email);
     const u = (await db.query("SELECT id, name FROM users WHERE lower(email)=$1 ORDER BY last_seen_at DESC NULLS LAST LIMIT 1", [email])).rows[0];
     if (u && u.id === p.created_by) return res.status(409).json({ error: `${u.name} owns this project already.` });

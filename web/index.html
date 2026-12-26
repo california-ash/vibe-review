@@ -24,6 +24,7 @@
     <div class="gap"></div>
     <h3 id="railH">Spaces</h3>
     <div id="projList"></div>
+    <a class="navb arch" id="archNav" href="/archive" data-nav hidden>Archive<span class="n" id="archN"></span></a>
     <div class="gap"></div>
     <button class="btn" id="newSpace" hidden>+ New space</button>
     <button class="btn" id="newProj" hidden style="margin-top:6px">+ New project</button>
@@ -33,9 +34,10 @@
     <select class="f railsel" id="projSel" aria-label="Project"></select>
     <div id="status" class="banner" hidden></div>
     <div class="crumb pcrumb" id="pCrumb"></div>
+    <div class="banner arch" id="archBar" hidden></div>
     <div class="head">
       <div><h1 id="pName">Loading…</h1><p id="pDesc"></p></div>
-      <div class="acts"><button class="people" id="people" hidden aria-label="Collaborators"></button><button class="btn" id="inviteBtn" hidden>Invite</button><button class="btn acc" id="newVer" hidden>Upload new version</button></div>
+      <div class="acts"><button class="people" id="people" hidden aria-label="Collaborators"></button><button class="btn" id="inviteBtn" hidden>Invite</button><button class="btn acc" id="newVer" hidden>Upload new version</button><span id="projMenu"></span></div>
     </div>
     <div class="strip" id="strip" aria-label="Versions"></div>
     <div class="bar">
@@ -108,7 +110,16 @@
   <label class="l" for="snName">Name</label><input type="text" id="snName" required maxlength="60" placeholder="Commerce team">
   <label class="l" for="snDesc">Description</label><input type="text" id="snDesc" maxlength="200" placeholder="Checkout, cart and payments">
   <label class="l">Colour</label><div class="swatches" id="snColors"></div>
-  <div class="row" style="margin-top:18px"><button class="btn" value="delete" id="snDel" hidden formnovalidate>Delete space</button><span style="flex:1"></span><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok">Save space</button></div>
+  <div class="row" style="margin-top:18px"><span style="flex:1"></span><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn pri" value="ok">Save space</button></div>
+</form></dialog>
+
+<dialog id="dDelete" aria-labelledby="ddTitle"><form method="dialog" class="modal-body">
+  <h2 id="ddTitle">Delete?</h2><p id="ddText" style="margin:8px 0 0"></p>
+  <div class="opts" id="ddProjects" hidden>
+    <label><input type="radio" name="ddMode" value="keep" checked> <span id="ddKeepText">Keep the projects and move them to Unsorted</span></label>
+    <label><input type="radio" name="ddMode" value="delete"> <span>Delete the projects too, with all their versions and feedback. This can't be undone.</span></label>
+  </div>
+  <div class="row" style="margin-top:20px"><button class="btn" value="archive" id="ddArchive">Archive instead</button><span style="flex:1"></span><button class="btn" value="cancel" id="ddCancel">Cancel</button><button class="btn del" value="delete">Delete</button></div>
 </form></dialog>
 
 <dialog id="dVer"><form method="dialog" id="fVer" class="modal-body">
