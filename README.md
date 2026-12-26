@@ -36,6 +36,7 @@ More on the thinking behind it in the [case study](docs/case-study.md).
 - **Two modes, one codebase.** Company mode: everyone in the company directory reviews every shared project. Freelancer mode (`WORKSPACE_MODE=freelancer`): each client gets a private space; you invite client contacts by email, and they only ever see their own space.
 - **Sign in without an account.** With `EMAIL_SIGNIN=true`, invited people can sign in with a one-time link sent to their email, alongside Google or Microsoft sign-in.
 - **Spaces and a home screen.** Organise projects by team, product area or client. Home shows every space and the recently updated projects with live thumbnails.
+- **Archive and delete.** Archive a project or a whole space to hide it from everyone's lists; its links stay readable and it can be restored at any time. Deleting is permanent and limited to the owner or an admin. When you delete a space, you choose whether its projects are kept or deleted too.
 - **Calm look, light and dark.** A quiet workspace style with a System, Light and Dark switch.
 - **Installs as a Mac app.** The app is installable (Safari: File > Add to Dock; Chrome or Edge: Install), so it opens in its own window with its own icon.
 - **Integrations.** Teams channel notifications, and change requests that become Linear issues or monday.com items.

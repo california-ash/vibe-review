@@ -16,6 +16,7 @@ async function api(path, opts = {}) {
   return j;
 }
 
+let archProjects = [], archSpaces = []; // archived ones, kept out of every normal list
 let me = null, projects = [], spaces = [], project = null, version = null, comments = [];
 let view = "home", curSpace = null, q = "", editingSpace = null;
 const COLORS = ["#2f6fde", "#2f7a4a", "#e8703a", "#1f8a8a", "#c98a12", "#c2456b", "#787774"];
@@ -41,6 +42,7 @@ function route() {
   if (p[0] === "v" && p[1]) return { v: p[1], c: p[2] === "c" ? p[3] : null };
   if (p[0] === "p" && p[1]) return { p: p[1] };
   if (p[0] === "s" && p[1]) return { s: p[1] };
+  if (p[0] === "archive") return { archive: true };
   return { home: true };
 }
 function go(path) { if (location.pathname !== path) history.pushState(null, "", path); load(); }
@@ -51,8 +53,10 @@ async function load() {
   $("appMain").hidden = !!r.settings; $("settings").hidden = !r.settings;
   if (r.settings) return loadSettings();
   try {
-    [projects, spaces] = await Promise.all([api("/projects"), api("/spaces")]);
-    view = r.home ? "home" : r.s ? "space" : "project";
+    const [ps, ss] = await Promise.all([api("/projects?include=archived"), api("/spaces?include=archived")]);
+    projects = ps.filter((p) => !p.archived); archProjects = ps.filter((p) => p.archived);
+    spaces = ss.filter((s) => !s.archived_at); archSpaces = ss.filter((s) => s.archived_at);
+    view = r.home ? "home" : r.archive ? "archive" : r.s ? "space" : "project";
     if (view !== "project") {
       curSpace = r.s || null; spacePeople = null; project = null; version = null; comments = []; frames = [];
       if (cmode) setCmode(false);
@@ -80,7 +84,7 @@ async function load() {
 
 // ---------- render ----------
 // ---------- spaces & home ----------
-const inSpace = (sid) => projects.filter((p) => (sid === "unsorted" ? !spaces.some((s) => s.id === p.space_id) : p.space_id === sid));
+const inSpace = (sid) => archSpaces.some((s) => s.id === sid) ? archProjects.filter((p) => p.space_id === sid) : projects.filter((p) => (sid === "unsorted" ? !spaces.some((s) => s.id === p.space_id) : p.space_id === sid));
 function spaceList() {
   const list = spaces.map((s) => ({ ...s, color: safeColor(s.color) }));
   if (inSpace("unsorted").length) list.push(freelancer()
@@ -97,8 +101,32 @@ function renderRail() {
       (s.slug === openS ? `<div class="sub">${ps.map((p) => `<a class="proj${project && p.id === project.id ? " on" : ""}" href="/p/${esc(p.slug)}" data-nav style="color:inherit;text-decoration:none"><b>${esc(p.name)}</b></a>`).join("")}</div>` : "");
   }).join("") || `<p class="meta" style="margin:4px 10px">${isDesigner() ? (freelancer() ? "Create a space for each client." : "Create a space for a team or product area.") : "Nothing shared yet."}</p>`;
   $("newSpace").hidden = $("newProj").hidden = !isDesigner();
+  const n = archiveItems().length;
+  $("archNav").hidden = !(isDesigner() || n);
+  $("archNav").classList.toggle("on", view === "archive");
+  $("archN").textContent = n || "";
   $("newSpace").textContent = freelancer() ? "+ New client" : "+ New space";
   $("railH").textContent = freelancer() ? (isDesigner() ? "Clients" : "Shared with you") : "Spaces";
+}
+/** What the Archive page lists: archived spaces, and projects archived on their own. */
+const archiveItems = () => [...archSpaces, ...archProjects.filter((p) => p.archived_at)];
+const menu = (label, items) => `<details class="menu"><summary class="btn" aria-label="${esc(label)}" title="${esc(label)}">•••</summary><div class="pop">${items.filter(Boolean).join("")}</div></details>`;
+const projMenu = (p) => menu("Project options", [
+  !p.archived ? `<button type="button" data-act="archive" data-kind="projects" data-id="${esc(p.id)}">Archive project</button>` : p.archived_at ? `<button type="button" data-act="restore" data-kind="projects" data-id="${esc(p.id)}">Restore project</button>` : "",
+  p.can_delete && `<button type="button" class="danger" data-delask="projects" data-id="${esc(p.id)}">Delete project…</button>`]);
+const spaceMenu = (s) => { const w = freelancer() ? "client" : "space"; return menu(`${freelancer() ? "Client" : "Space"} options`, [
+  !s.archived_at && `<button type="button" data-editspace="${esc(s.id)}">Edit ${w}</button>`,
+  `<button type="button" data-act="${s.archived_at ? "restore" : "archive"}" data-kind="spaces" data-id="${esc(s.id)}">${s.archived_at ? "Restore" : "Archive"} ${w}</button>`,
+  s.can_delete && `<button type="button" class="danger" data-delask="spaces" data-id="${esc(s.id)}">Delete ${w}…</button>`]); };
+function renderArchive(h) {
+  const ps = archProjects.filter((p) => p.archived_at);
+  const where = (p) => [...spaces, ...archSpaces].find((s) => s.id === p.space_id)?.name || (freelancer() ? "Not shared" : "Unsorted");
+  const row = (kind, x, dot, href, sub) => `<div class="mrow">${dot}<div class="who2"><b><a href="${href}" data-nav>${esc(x.name)}</a></b><span>${esc(sub)}</span></div><button class="btn" data-act="restore" data-kind="${kind}" data-id="${esc(x.id)}">Restore</button>${x.can_delete ? `<button class="btn danger" data-delask="${kind}" data-id="${esc(x.id)}">Delete</button>` : ""}</div>`;
+  const sec = (title, rows) => (rows.length ? `<div class="sec"><h2>${title}</h2><div class="mlist">${rows.join("")}</div></div>` : "");
+  h.innerHTML = `<div class="hh"><div><h1>Archive</h1><p>Hidden from everyone's lists, with all versions and feedback kept. Restore anything at any time.</p></div></div>` +
+    (sec(freelancer() ? "Clients" : "Spaces", archSpaces.map((s) => row("spaces", s, `<span class="dot" style="background:${safeColor(s.color)};width:30px;height:30px">${initial(s.name)}</span>`, "/s/" + esc(s.slug), `${s.total_projects} project${s.total_projects === 1 ? "" : "s"} · archived ${fmt(s.archived_at)}`))) +
+      sec("Projects", ps.map((p) => row("projects", p, "", "/p/" + esc(p.slug), `${where(p)} · ${p.version_count} version${p.version_count === 1 ? "" : "s"} · archived ${fmt(p.archived_at)}`)))
+      || `<p class="meta">Nothing is archived. To archive a project or ${freelancer() ? "client" : "space"}, open it and choose Archive from the ••• menu.</p>`);
 }
 function projCard(p) {
   return `<a class="card" href="/p/${esc(p.slug)}" data-nav style="text-decoration:none"><div class="shot" ${p.thumb_url ? `data-thumb="${esc(p.thumb_url)}"` : ""}>${p.thumb_url ? "" : `<div class="none">No versions yet</div>`}</div>` +
@@ -114,19 +142,20 @@ function fillThumbs(root) {
 function renderHome() {
   const h = $("homeView");
   const match = (p) => !q || (p.name + " " + (p.description || "")).toLowerCase().includes(q);
+  if (view === "archive") return renderArchive(h);
   if (view === "home") {
     const recent = projects.filter(match).slice(0, 8);
     h.innerHTML = `<div class="hh"><div><h1>Home</h1><p>${freelancer() ? (isDesigner() ? "Your clients' prototypes, one space per client." : "Prototypes shared with you.") : "Your team's prototypes, organised by space."}</p></div><div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search projects" aria-label="Search projects"></div></div>
       <div class="sec"><h2>${freelancer() && isDesigner() ? "Clients" : "Spaces"}</h2><div class="grid">${spaceList().map((s) => { const n = inSpace(s.id).length;
         return `<a class="card" href="/s/${esc(s.slug)}" data-nav style="text-decoration:none"><div class="band2" style="background:color-mix(in srgb,${s.color} 16%,var(--panel))"><span class="dot" style="background:${s.color}">${initial(s.name)}</span></div><div class="body"><b>${esc(s.name)}</b><span class="meta">${esc(s.description)}</span><span class="meta">${n} project${n === 1 ? "" : "s"}${freelancer() && isDesigner() && s.id !== "unsorted" ? ` · ${s.member_count ? `${s.member_count} ${s.member_count === 1 ? "person" : "people"}` : "not shared yet"}` : ""}${s.updated_at ? ` · updated ${esc(fmt(s.updated_at))}` : ""}</span></div></a>`; }).join("")}${isDesigner() ? `<button class="card add" data-newspace>${freelancer() ? "+ New client" : "+ New space"}</button>` : ""}</div></div>
-      <div class="sec"><h2>${q ? "Matching projects" : "Recently updated"}</h2><div class="grid">${recent.map(projCard).join("") || `<p class="meta">${q ? "No projects match." : isDesigner() ? "No projects yet. Create a space, then a project." : "Nothing has been shared with you yet."}</p>`}</div></div>`;
+      <div class="sec"><h2>${q ? "Matching projects" : "Recently updated"}</h2><div class="grid">${recent.map(projCard).join("") || `<p class="meta">${q ? "No projects match." : isDesigner() ? "No projects yet. Create a space, then a project." : "Nothing has been shared with you yet."}</p>`}</div></div>${archiveItems().length ? `<a class="btn monly" href="/archive" data-nav>Archive (${archiveItems().length})</a>` : ""}`;
   } else {
-    const s = spaceList().find((x) => x.slug === curSpace);
-    if (!s) { h.innerHTML = `<div class="crumb"><a href="/" data-nav>Home</a></div><h1>Space not found</h1>`; return; }
+    const s = spaceList().find((x) => x.slug === curSpace) || archSpaces.find((x) => x.slug === curSpace);
+    if (!s) { h.innerHTML = `<div class="crumb"><a href="/" data-nav>Home</a></div><h1>Space not found</h1><p class="meta">It may have been archived or deleted.</p>`; return; }
     const ps = inSpace(s.id).filter(match);
-    h.innerHTML = `<div class="crumb"><a href="/" data-nav style="color:inherit">Home</a>/<span>${esc(s.name)}</span></div>
-      <div class="hh"><span class="dot" style="background:${s.color};width:44px;height:44px;border-radius:10px;font-size:20px">${initial(s.name)}</span><div><h1>${esc(s.name)}</h1><p>${esc(s.description)}</p></div>
-      <div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search this space" aria-label="Search this space">${s.id !== "unsorted" ? `<button class="people" id="spPeople" aria-label="People in this space"></button>${isDesigner() ? `<button class="btn" data-sharespace="${esc(s.id)}">Share</button>` : ""}` : ""}${isDesigner() && s.id !== "unsorted" ? `<button class="btn" data-editspace="${esc(s.id)}">${freelancer() ? "Edit client" : "Edit space"}</button>` : ""}${isDesigner() ? `<button class="btn acc" data-newproj="${esc(s.id)}">+ New project</button>` : ""}</div></div>
+    h.innerHTML = `<div class="crumb"><a href="/" data-nav style="color:inherit">Home</a>/<span>${esc(s.name)}</span></div>${s.archived_at ? `<div class="banner arch"><span>This ${freelancer() ? "client" : "space"} is archived. ${freelancer() ? "Your client can't see it in their list." : "It's hidden from everyone's lists."}</span><button class="btn" data-act="restore" data-kind="spaces" data-id="${esc(s.id)}">Restore</button></div>` : ""}
+      <div class="hh"><span class="dot" style="background:${safeColor(s.color)};width:44px;height:44px;border-radius:10px;font-size:20px">${initial(s.name)}</span><div><h1>${esc(s.name)}</h1><p>${esc(s.description)}</p></div>
+      <div class="acts"><input type="text" class="search" id="homeQ" placeholder="Search this space" aria-label="Search this space">${s.id !== "unsorted" ? `<button class="people" id="spPeople" aria-label="People in this space"></button>${isDesigner() && !s.archived_at ? `<button class="btn" data-sharespace="${esc(s.id)}">Share</button>` : ""}` : ""}${isDesigner() && s.id !== "unsorted" ? spaceMenu(s) : ""}${isDesigner() && !s.archived_at ? `<button class="btn acc" data-newproj="${esc(s.id)}">+ New project</button>` : ""}</div></div>
       <div class="grid">${ps.map(projCard).join("") || `<p class="meta">No projects in this space yet.</p>`}</div>`;
   }
   if (view === "space") { renderSpacePeople(); if (spacePeople?.sid !== curSpaceObj()?.id) loadSpacePeople(); }
@@ -140,19 +169,70 @@ function openSpace(sp) {
   $("dsIntro").textContent = freelancer() ? "Each client gets a private space. Only people you invite to it can see its projects." : "A space groups projects for a team, product area or client."; $("snName").value = sp?.name || ""; $("snDesc").value = sp?.description || "";
   const col = sp?.color || COLORS[spaces.length % COLORS.length];
   $("snColors").innerHTML = COLORS.map((c, i) => `<label><input type="radio" name="snColor" value="${c}"${c === col ? " checked" : ""} aria-label="Colour ${i + 1}"><span style="background:${c}"></span></label>`).join("");
-  $("snDel").hidden = !sp; $("dSpace").showModal();
+  $("dSpace").showModal();
 }
 $("newSpace").onclick = () => openSpace(null);
 $("dSpace").addEventListener("close", async () => {
   const rv = $("dSpace").returnValue;
   try {
-    if (rv === "delete" && editingSpace) { await api("/spaces/" + editingSpace.id, { method: "DELETE" }); toast("Space deleted"); go("/"); return; }
     if (rv !== "ok") return;
     const body = { name: $("snName").value, description: $("snDesc").value, color: document.querySelector("input[name=snColor]:checked")?.value };
     if (editingSpace) { await api("/spaces/" + editingSpace.id, { method: "PATCH", json: body }); toast("Space saved"); load(); }
     else { const sp = await api("/spaces", { method: "POST", json: body }); toast("Space created"); go("/s/" + sp.slug); }
   } catch (err) { toast(err.message); }
 });
+// ---------- archive, restore, delete ----------
+const findItem = (kind, id) => kind === "spaces" ? [...spaces, ...archSpaces].find((s) => s.id === id) : [...projects, ...archProjects].find((p) => p.id === id);
+async function setArchived(kind, id, action) {
+  const x = findItem(kind, id);
+  try {
+    const r = await api(`/${kind}/${id}/${action}`, { method: "POST" });
+    if (action === "archive") { toast(`${x.name} archived`); go("/archive"); return; }
+    toast(r.moved_to_unsorted ? `${x.name} restored to ${freelancer() ? "Not shared yet" : "Unsorted"}, because its space is archived` : `${x.name} restored`);
+    if (project?.id === id) project = null;
+    load();
+  } catch (err) { toast(err.message); }
+}
+let deleting = null; // { kind, item }
+async function askDelete(kind, id) {
+  const item = findItem(kind, id); if (!item) return;
+  deleting = { kind, item };
+  const n = kind === "spaces" ? item.total_projects : item.version_count;
+  const own = kind === "projects" && n ? `${n === 1 ? "its version" : `its ${n} versions`} and their feedback` : "";
+  $("ddTitle").textContent = `Delete ${item.name}?`;
+  $("ddText").textContent = kind === "spaces"
+    ? n ? `This ${freelancer() ? "client space" : "space"} has ${n} project${n === 1 ? "" : "s"}${freelancer() ? ", and people you invited will lose access" : ""}. What should happen to ${n === 1 ? "it" : "them"}?` : "It has no projects. This can't be undone."
+    : `This permanently deletes the project${own ? `, ${own}` : ""}. Shared links stop working. This can't be undone.`;
+  $("ddProjects").hidden = !(kind === "spaces" && n);
+  $("ddKeepText").textContent = item.archived_at ? "Keep the projects in the archive" : `Keep the projects and move them to ${freelancer() ? "Not shared yet" : "Unsorted"}`;
+  document.querySelector("input[name=ddMode][value=keep]").checked = true;
+  $("ddArchive").hidden = !!(item.archived || item.archived_at);
+  $("dDelete").returnValue = ""; $("dDelete").showModal(); $("ddCancel").focus();
+}
+$("dDelete").addEventListener("close", async () => {
+  const rv = $("dDelete").returnValue, d = deleting; deleting = null;
+  if (!d) return;
+  if (rv === "archive") return setArchived(d.kind, d.item.id, "archive");
+  if (rv !== "delete") return;
+  const mode = d.kind === "spaces" && d.item.total_projects ? "?projects=" + document.querySelector("input[name=ddMode]:checked").value : "";
+  try {
+    await api(`/${d.kind}/${d.item.id}${mode}`, { method: "DELETE" });
+    toast(`${d.item.name} deleted`);
+    const sp = d.kind === "projects" && spaces.find((s) => s.id === d.item.space_id);
+    if (project?.id === d.item.id) { project = null; version = null; }
+    go(view === "archive" || d.item.archived || d.item.archived_at ? "/archive" : sp ? "/s/" + sp.slug : "/");
+  } catch (err) { toast(err.message); }
+});
+document.addEventListener("click", (e) => {
+  for (const m of document.querySelectorAll("details.menu[open]")) if (!m.contains(e.target) || e.target.closest(".pop button")) m.open = false;
+  const a = e.target.closest("[data-act]"); if (a) { setArchived(a.dataset.kind, a.dataset.id, a.dataset.act); return; }
+  const d = e.target.closest("[data-delask]"); if (d) askDelete(d.dataset.delask, d.dataset.id);
+});
+document.addEventListener("keydown", (e) => {
+  const m = e.key === "Escape" && document.querySelector("details.menu[open]");
+  if (m) { m.open = false; m.querySelector("summary").focus(); }
+});
+
 function openProj(spaceId) {
   $("fProj").reset();
   document.querySelector("label[for=pnSpace]").textContent = freelancer() ? "Client" : "Space";
@@ -165,15 +245,22 @@ function render(rebuildStage) {
   const isProj = view === "project";
   $("homeView").hidden = isProj; $("projMain").hidden = $("side").hidden = !isProj;
   if (!isProj) { renderHome(); return; }
-  const sp = project && spaces.find((s) => s.id === project.space_id);
+  const sp = project && [...spaces, ...archSpaces].find((s) => s.id === project.space_id);
+  const archived = !!project?.archived;
   const noSpace = freelancer() ? "Not shared yet" : "Unsorted";
-  $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : noSpace)}</a>` +
-    (project && canEdit() ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">${noSpace}</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
-  $("projSel").innerHTML = projects.map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+  $("pCrumb").innerHTML = `<a href="/" data-nav style="color:inherit">Home</a>/${!sp && project?.space_id ? `<span>Archived</span>` : `<a href="/s/${esc(sp ? sp.slug : "unsorted")}" data-nav style="color:inherit">${esc(sp ? sp.name : noSpace)}</a>`}` +
+    (project && canEdit() && !archived ? `<span style="margin-left:8px"></span><label class="meta" for="moveSel">Move to</label><select class="f" id="moveSel" style="width:auto;min-height:32px;padding:4px 8px;font-size:13px"><option value="">${noSpace}</option>${spaces.map((s) => `<option value="${esc(s.id)}"${sp && sp.id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("")}</select>` : "");
+  $("projSel").innerHTML = (archived ? [project, ...projects] : projects).map((p) => `<option value="${esc(p.slug)}"${project && p.id === project.id ? " selected" : ""}>${esc(p.name)}</option>`).join("");
   $("newProj").hidden = !isDesigner();
   $("pName").textContent = project ? project.name : isDesigner() ? "Create your first project" : "Nothing shared with you yet";
   $("pDesc").textContent = project ? project.description : isDesigner() ? "Then upload a prototype, or push one from your computer with the vibe command." : "";
-  $("newVer").hidden = !(project && canEdit());
+  $("newVer").hidden = !(project && canEdit()) || archived;
+  $("projMenu").innerHTML = project && canEdit() ? projMenu(project) : "";
+  const viaSpace = archived && !project.archived_at; // hidden because its space is archived
+  $("archBar").hidden = !archived;
+  $("archBar").innerHTML = archived ? `<span>${viaSpace ? `This project's ${freelancer() ? "client" : "space"} is archived` : "This project is archived"}, so it's read-only.</span>` +
+    (viaSpace ? (isDesigner() && sp ? `<button class="btn" data-act="restore" data-kind="spaces" data-id="${esc(sp.id)}">Restore ${esc(sp.name)}</button>` : "") : canEdit() ? `<button class="btn" data-act="restore" data-kind="projects" data-id="${esc(project.id)}">Restore project</button>` : "") : "";
+  $("cmBtn").hidden = archived; if (archived && cmode) setCmode(false);
   renderPeople();
   const vs = project?.versions || [];
   $("strip").innerHTML = vs.slice().reverse().map((x) => `<a class="ver${version && x.id === version.id ? " on" : ""}" href="/v/${esc(x.id)}" data-nav style="color:inherit;text-decoration:none"><b>v${x.number}</b> <span class="pill ${esc(x.status)}">${esc(STATUS[x.status])}</span><small>${esc(fmt(x.created_at))} · ${x.open_count ? `<b>${x.open_count} open</b>` : `${x.comment_count} feedback`}</small></a>`).join("");
@@ -225,7 +312,8 @@ function renderSide() {
   $("vNotes").innerHTML = v ? `<dt>What changed</dt><dd>${esc(v.what)}</dd>${v.why ? `<dt>Why</dt><dd>${esc(v.why)}</dd>` : ""}` : "";
   const st = v?.steering || [];
   $("vSteerBox").innerHTML = st.length ? `<dt class="meta" style="font-weight:600;margin-top:10px">Built with ${st.length} steering file${st.length > 1 ? "s" : ""}</dt>` + st.map((f) => `<details><summary>${esc(f.path)}</summary><pre>${esc(f.content)}</pre></details>`).join("") : v ? `<p class="meta" style="margin:10px 0 0">No steering files recorded for this version.</p>` : "";
-  $("vStatusWrap").hidden = !(v && canEdit());
+  const ro = !!project?.archived;
+  $("vStatusWrap").hidden = !(v && canEdit()) || ro;
   if (v) $("vStatus").value = v.status;
   $("shareUrl").value = v ? `${location.origin}/v/${v.id}` : "";
   $("copyBtn").disabled = !v;
@@ -237,7 +325,7 @@ function renderSide() {
   $("openCount").textContent = v ? `${open.length} open` : "";
   $("resTog").hidden = !resd.length; $("resTog").textContent = showRes ? `Hide ${resd.length} resolved` : `Show ${resd.length} resolved`;
   const label = { approve: "approved", changes: "requested changes", comment: "commented" };
-  const del = (c) => (c.author === me?.id || isDesigner() ? `<button class="lnk" type="button" data-del="${esc(c.id)}">Delete</button>` : "");
+  const del = (c) => (!ro && (c.author === me?.id || isDesigner()) ? `<button class="lnk" type="button" data-del="${esc(c.id)}">Delete</button>` : "");
   $("fb").innerHTML = tops.filter((c) => showRes || !c.resolved_at).map((c) => {
     const n = c.pin_number;
     return `<div class="c ${esc(c.kind)}${c.resolved_at ? " res" : ""}${n ? " pinned" : ""}${c.id === focusId ? " focus" : ""}" data-cid="${esc(c.id)}"${n ? ` data-pin="${esc(c.id)}"` : ""}>` +
@@ -245,9 +333,9 @@ function renderSide() {
       (c.body ? `<p>${esc(c.body)}</p>` : "") +
       (/^https:\/\//.test(c.external_url || "") ? `<p class="ext"><a href="${esc(c.external_url)}" target="_blank" rel="noopener">Ticket created</a></p>` : "") +
       replies(c.id).map((r) => `<div class="reply"><div class="h"><span><b>${esc(r.author_name || "Someone")}</b></span><span>${esc(fmt(r.created_at))} ${del(r)}</span></div><p>${esc(r.body)}</p></div>`).join("") +
-      `<div class="acts2"><button class="lnk" type="button" data-rep="${esc(c.id)}">Reply</button>${c.kind !== "approve" ? `<button class="lnk" type="button" data-res="${esc(c.id)}">${c.resolved_at ? "Reopen" : "Resolve"}</button>` : ""}${del(c)}</div></div>`;
-  }).join("") || `<p class="meta">${v ? "No feedback yet. Turn on comment mode and click the prototype to pin a comment." : ""}</p>`;
-  $("cForm").hidden = !v;
+      (ro ? "</div>" : `<div class="acts2"><button class="lnk" type="button" data-rep="${esc(c.id)}">Reply</button>${c.kind !== "approve" ? `<button class="lnk" type="button" data-res="${esc(c.id)}">${c.resolved_at ? "Reopen" : "Resolve"}</button>` : ""}${del(c)}</div></div>`);
+  }).join("") || `<p class="meta">${v ? "No feedback yet." + (ro ? "" : " Turn on comment mode and click the prototype to pin a comment.") : ""}</p>`;
+  $("cForm").hidden = !v || ro;
   renderCtx();
   syncPins();
 }
@@ -278,7 +366,7 @@ function showScreen(screen, focus) {
   renderSide();
 }
 function setCmode(on) {
-  cmode = on && !!version;
+  cmode = on && !!version && !project?.archived;
   $("cmBtn").classList.toggle("on", cmode); $("cmBtn").setAttribute("aria-pressed", cmode); $("cmHint").hidden = !cmode;
   if (cmode && cur.grid) { cur.grid = false; render(true); }
   if (!cmode) pending = null;
@@ -413,7 +501,7 @@ document.addEventListener("click", async (e) => { const b = e.target.closest("[d
 // ---------- collaborators ----------
 function renderPeople() {
   const show = view === "project" && !!project && !!members && members.pid === project.id;
-  $("people").hidden = !show; $("inviteBtn").hidden = !(show && members.can_edit);
+  $("people").hidden = !show; $("inviteBtn").hidden = !(show && members.can_edit) || !!project.archived;
   if (!show) return;
   const all = [members.owner, ...members.members.filter((m) => !m.pending)].filter(Boolean);
   const pend = members.members.filter((m) => m.pending).length;
@@ -423,7 +511,7 @@ function renderPeople() {
 }
 function renderInvite() {
   const m = members; if (!m) return;
-  $("invAdd").hidden = !m.can_edit;
+  $("invAdd").hidden = !m.can_edit || !!project?.archived;
   $("invIntro").textContent = m.can_edit
     ? "Collaborators can upload new versions, change status and edit this project. " + (freelancer() ? "People invited to its client space can already view it and leave feedback." : "Everyone in your company can already view it and leave feedback.")
     : "These people can upload new versions of this project. Ask one of them to invite you if you need to.";
@@ -457,7 +545,7 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------- space people (client access) ----------
-const curSpaceObj = () => spaces.find((s) => s.slug === curSpace);
+const curSpaceObj = () => [...spaces, ...archSpaces].find((s) => s.slug === curSpace);
 async function loadSpacePeople() {
   const sp = curSpaceObj(); if (!sp) return;
   if (spacePeople?.sid !== sp.id) { spacePeople = null; renderSpacePeople(); }
@@ -476,7 +564,7 @@ function renderSpacePeople() {
   if (!$("dSpacePeople").open || !spacePeople || !sp) return;
   const m = spacePeople;
   $("spTitle").textContent = `Share ${sp.name}`;
-  $("spAdd").hidden = !m.can_edit;
+  $("spAdd").hidden = !m.can_edit || !!sp.archived_at;
   $("spIntro").textContent = freelancer()
     ? `People you invite see every project in ${sp.name} and can leave feedback. They don't see your other clients.${m.email_enabled ? " They'll get an email and sign in with it; no password needed." : ""}`
     : `People you invite can find every project in ${sp.name} from their home page.`;
